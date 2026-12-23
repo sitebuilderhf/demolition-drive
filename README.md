@@ -15,6 +15,10 @@ This is a fork of [rbrown101010/demolition-drive](https://github.com/rbrown10101
 
 Work in progress: night, rain, destruction and the chase camera are being reworked.
 
+## Play it in the browser
+
+[sitebuilderhf.github.io/demolition-drive](https://sitebuilderhf.github.io/demolition-drive/). About 70 MB on the first visit; a desktop browser with a real graphics card is best.
+
 ## Play it locally
 
 ```sh
