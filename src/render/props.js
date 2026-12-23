@@ -42,6 +42,7 @@ export class Props {
       const mat = new THREE.MeshStandardMaterial(); const sm = src.material; for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) mat[k] = sm[k]; mat.roughness = 1; mat.metalness = sm.metalnessMap ? 1 : 0; mat.color.setScalar(1.35); if (t === 'barrel') mat.color.setRGB(1.5, 0.75, 0.6); if (mat.map) mat.map.anisotropy = 4; this.e.setup(mat, 'scan'); this.reg(t, this.add(t, f, mat, by[t]), by[t]);
     }));
     for (const s of this.sets) { s.list.forEach((i, j) => s.m.setMatrixAt(j, this.mat(i, 1))); s.m.instanceMatrix.needsUpdate = true; }
+    for (const s of this.sets) if (s.m.isInstancedMesh) { const h = PROPS[this.city.props[s.list[0]].type].h; this.e.cull.add(s.m, { small: Math.max(...h) < 1.1, big: h[0] * h[1] * h[2] > 2 }); }
   }
   reg(t, set, list) { list.forEach((i, j) => { this.slot[i] = [[set, j]]; }); }
   mat(i, a) { const o = i * 7, A = this.prev, B = this.cur; this.p.set(A[o] + (B[o] - A[o]) * a, A[o + 1] + (B[o + 1] - A[o + 1]) * a, A[o + 2] + (B[o + 2] - A[o + 2]) * a); this.q.set(A[o + 3], A[o + 4], A[o + 5], A[o + 6]); this.q2.set(B[o + 3], B[o + 4], B[o + 5], B[o + 6]); this.q.slerp(this.q2, a); return this.M.compose(this.p, this.q, this.s); }
@@ -53,7 +54,7 @@ export class Props {
   frame(a) { for (const i of this.last) { const M = this.mat(i, a); for (const [s, j] of this.slot[i] || []) { s.m.setMatrixAt(j, M); s.m.instanceMatrix.needsUpdate = true; } } }
   /** Crumple whichever vehicle is closest to an impact. */
   bash(x, y, z, k) { let best = -1, bd = 14; for (const i of this.last) { if (!PROPS[this.city.props[i].type].car) continue; const o = i * 7, d = (this.cur[o] - x) ** 2 + (this.cur[o + 1] - y) ** 2 + (this.cur[o + 2] - z) ** 2; if (d < bd) { bd = d; best = i; } } if (best >= 0) this.dent(best, k); }
-  dent(i, k) { this.crush[i] = Math.min(1, this.crush[i] + k); if (this.fslot[i] >= 0) { this.fleet.crush(this.fslot[i], this.crush[i]); return; } for (const [s, j] of this.slot[i] || []) { const a = s.m.geometry.attributes.aI; if (a) { a.array[j * 4 + 3] = this.crush[i]; a.needsUpdate = true; } } }
+  dent(i, k) { this.crush[i] = Math.min(1, this.crush[i] + k); if (this.fslot[i] >= 0) { this.fleet.crush(this.fslot[i], this.crush[i]); return; } for (const [s, j] of this.slot[i] || []) { const a = s.m.geometry.attributes.aI; if (a) { if (s.m.poke) s.m.poke(a, j, 3, this.crush[i]); else a.array[j * 4 + 3] = this.crush[i]; a.needsUpdate = true; } } }
   /** Burnt out: black paint, crumpled shell. Returns where it is, so flames can follow it. */
   char(i) { this.crush[i] = 1; if (this.fslot[i] >= 0) this.fleet.char(this.fslot[i]); const o = i * 7, c = this.cur; return () => [c[o], c[o + 1], c[o + 2]]; }
   reset() { for (let i = 0; i < this.n; i++) if (this.fslot[i] >= 0) this.fleet.clean(this.fslot[i]); this.cur.set(this.rest); this.prev.set(this.rest); this.last = []; this.stamp.fill(-1); this.crush.fill(0); for (let i = 0; i < this.n; i++) { this.settle(i); this.dent(i, 0); } }

@@ -1,0 +1,5 @@
+// node test/lean.mjs: the car stands with its nose against six facades and gets full throttle for 4 s. It should push through instead of standing there. SRC=/path measures another copy.
+import init from 'jolt-physics/wasm-compat-multithread'; const root = process.env.SRC ? 'file://' + process.env.SRC : new URL('..', import.meta.url).href.replace(/\/$/, ''); const { Sim } = await import(root + '/src/sim/sim.js');
+const s = new Sim(await init()), c = s.car; for (let i = 0; i < 20; i++) s.step(1 / 60, {});
+for (const [n, dx] of [['Calder Building', 3], ['Port Authority', 0], ['Mill Row', 4], ['Kepler Tower', 2], ['The Archer', -4], ['Civic Exchange', 1]]) { const b = s.city.buildings.find((q) => q.name === n); c.place(b.x + dx, 0.17, b.z + b.D / 2 + 2.7, Math.PI); c.punch = 0; for (let i = 0; i < 40; i++) s.step(1 / 60, {}); const o = []; for (let i = 0; i < 240; i++) { s.step(1 / 60, { throttle: 1 }); if (i % 30 === 29) o.push(Math.round(c.vf * 3.6)); } console.log(n.padEnd(16), 'km/h every 0.5 s:', o.join(' '), '| got', (b.z + b.D / 2 + 2.7 - c.p[2]).toFixed(1), 'm in, up', c.u[1].toFixed(2)); }
+process.exit(0);

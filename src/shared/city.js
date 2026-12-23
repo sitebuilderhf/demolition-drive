@@ -415,6 +415,15 @@ function placeProps(city, r, X, inner) {
   const K2 = city.parks[0];
   for (let i = 0; i < 26; i++) { const x = K2.x + r.range(-23, 23), z = K2.z + r.range(-23, 23); if (free(x, z, 2.5) && P.every((q) => q.type !== 'tree' || Math.hypot(q.x - x, q.z - z) > 4.2)) add('tree', x, z, r.range(0, 6.28)); }
   for (let i = 0; i < 4; i++) add('bench', K2.x - 16 + i * 10, K2.z + (i % 2 ? 9 : -9), i % 2 ? Math.PI : 0);
+  // the promenade between the outer road and the sea wall: lamps along the kerb, trees between them, benches that look at the water, a few parked cars. Its own dice, so nothing else in the city moves
+  const d = mulberry(4711), E0 = MAP.half + R, put = (type, x, z, yaw, m = 1.2, y = BASE_Y) => { if (free(x, z, m)) P.push({ type, x, y: y + PROPS[type].h[1], z, yaw, seed: d.int(0, 1e6) }); };
+  for (let sd = 0; sd < 4; sd++) {
+    const A = AX[sd], ux = A.U[0], uz = A.U[2], wx = A.W[0], wz = A.W[2], out = Math.atan2(wx, wz), at = (u, w) => [ux * u + wx * w, uz * u + wz * w];
+    for (let k = -7; k <= 7; k++) put('lamp', ...at(k * 20.5, E0 + 1.2), out + Math.PI);
+    for (let k = -7; k < 7; k++) { const u = (k + 0.5) * 20.5; if (k % 2 === 0) put('tree', ...at(u, E0 + 3.4), d.range(0, 6.28), 2.4); for (const o of [-2.1, 2.1]) if (d.chance(0.8)) put('bench', ...at(u + o, E0 + 10.6), out); if (d.chance(0.7)) put('bin', ...at(u + 4.2, E0 + 10.7), 0); }
+    for (let k = 0; k < 4; k++) { const c = X(k) + d.range(-16, 16); if (d.chance(0.75)) put(d.pick(cars), ...at(c, E0 - 1.35), Math.atan2(ux, uz) + (d.chance(0.5) ? Math.PI : 0) + d.range(-0.03, 0.03), 2, 0); }
+    const c = E0 + 6.4, [x, z] = at(c, c); put('lamp', x, z, out + Math.PI * 0.75); for (const o of [-1, 1]) { const [bx, bz] = at(c + o * 2.4, c - o * 2.4); put('bench', bx, bz, out + Math.PI * 0.25); } // the four corners
+  }
 }
 
 /** Cars that drive: each circles one block, keeping right. A loop is only used when nothing is parked or built across it. */

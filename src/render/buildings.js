@@ -2,26 +2,34 @@ import * as THREE from 'three';
 import { K, M, AX } from '../shared/defs.js';
 import { hash3 } from '../shared/util.js';
 import { shared, NOISE } from './engine.js';
+import { FRAG } from '../shared/shatter.js'; import { Lumps, Pile, SLOTS, heap, pit } from './debris.js';
 import { SCALE, DEPTH } from './matlib.js'; import { dress } from './dress.js';
 
+const BITS = [[0.42, 0.2, 0.15], [0.4, 0.3, 0.24], [0.6, 0.53, 0.42], [0.6, 0.59, 0.56], [0.5, 0.49, 0.47], [0.48, 0.45, 0.41], [0.72, 0.7, 0.66], [0.42, 0.27, 0.15], [0.25, 0.26, 0.28], [0.5, 0.48, 0.45], [0.7, 0.69, 0.66], [0.25, 0.24, 0.23], [0.42, 0.42, 0.43], [0.45, 0.46, 0.47], [0.42, 0.24, 0.18], [0.6, 0.6, 0.6]]; // colour of the small stuff, by material
 const CM = 1 / 1.35; // tints may exceed one
+// Triangles of a building are kept in this order, so that one run of the index list is all that any pass has to draw:
+// back faces | front faces (both as plain polygons) | big parts | small parts | tiny parts | the same faces with torn outlines | broken edges and steel.
+// Nobody can see torn outlines, broken edges and steel before something in the building has moved.
+const BACK = 0, FRONT = 1, BIG = 2, SMALL = 3, TINY = 4, TORN = 5, EDGE = 6, FAR_SMALL = 105, FAR_TINY = 52;
 class Buf { // growable vertex store
-  constructor(n) { this.cap = n; this.n = 0; this.ni = 0; this.alloc(n); this.idx = new Uint32Array(n * 2); }
+  constructor(n) { this.cap = n; this.n = 0; this.alloc(n); this.lv = BIG; this.L = Array.from({ length: 7 }, () => ({ a: new Uint32Array(Math.max(64, n >> 1)), n: 0 })); }
+  get ni() { return this.L.reduce((s, l) => s + l.n, 0); }
   alloc(n) { const g = (T, k, o) => { const a = new T(n * k); if (o) a.set(o); return a; }; this.P = g(Float32Array, 3, this.P); this.N = g(Int8Array, 4, this.N); this.U = g(Float32Array, 2, this.U); this.D = g(Uint8Array, 4, this.D); this.C = g(Uint8Array, 4, this.C); this.I = g(Float32Array, 1, this.I); this.cap = n; }
   v(x, y, z, nx, ny, nz, u, v, id, lay, inside, em, r, g, b, ao, face) {
     if (this.n >= this.cap) this.alloc(Math.ceil(this.cap * 1.6)); const i = this.n++;
     this.P[i * 3] = x; this.P[i * 3 + 1] = y; this.P[i * 3 + 2] = z; this.N[i * 4] = nx * 127; this.N[i * 4 + 1] = ny * 127; this.N[i * 4 + 2] = nz * 127; this.U[i * 2] = u; this.U[i * 2 + 1] = v; this.I[i] = id;
     this.D[i * 4] = lay; this.D[i * 4 + 1] = inside; this.D[i * 4 + 2] = Math.min(255, em * 32); this.D[i * 4 + 3] = face || 0; const c = (q) => Math.max(0, Math.min(255, q * CM * 255)); this.C[i * 4] = c(r); this.C[i * 4 + 1] = c(g); this.C[i * 4 + 2] = c(b); this.C[i * 4 + 3] = (ao ?? 1) * 255; return i;
   }
-  t(a, b, c) { if (this.ni + 3 > this.idx.length) { const o = this.idx; this.idx = new Uint32Array(Math.ceil(o.length * 1.6)); this.idx.set(o); } this.idx[this.ni++] = a; this.idx[this.ni++] = b; this.idx[this.ni++] = c; }
+  t(a, b, c) { const l = this.L[this.lv]; if (l.n + 3 > l.a.length) { const o = l.a; l.a = new Uint32Array(Math.ceil(o.length * 1.6) + 3); l.a.set(o); } l.a[l.n++] = a; l.a[l.n++] = b; l.a[l.n++] = c; }
   geometry() {
     const g = new THREE.BufferGeometry(), n = this.n, A = (a, k, norm) => new THREE.BufferAttribute(a.slice(0, n * k), k, norm);
-    g.setAttribute('position', A(this.P, 3)); g.setAttribute('normal', A(this.N, 4, true)); g.setAttribute('aUv', A(this.U, 2)); g.setAttribute('aData', A(this.D, 4)); g.setAttribute('aCol', A(this.C, 4, true)); g.setAttribute('aId', A(this.I, 1)); g.setIndex(new THREE.BufferAttribute(this.idx.slice(0, this.ni), 1)); return g;
+    g.setAttribute('position', A(this.P, 3)); g.setAttribute('normal', A(this.N, 4, true)); g.setAttribute('aUv', A(this.U, 2)); g.setAttribute('aData', A(this.D, 4)); g.setAttribute('aCol', A(this.C, 4, true)); g.setAttribute('aId', A(this.I, 1)); const idx = new Uint32Array(this.ni), at = [0]; for (const l of this.L) { idx.set(l.a.subarray(0, l.n), at[at.length - 1]); at.push(at[at.length - 1] + l.n); } g.setIndex(new THREE.BufferAttribute(idx, 1)); g.userData.at = at; return g;
   }
 }
 
 /** A box in the piece's own frame. skip: bitmask of faces to leave out (1:+W 2:-W 4:+U 8:-U 16:+V 32:-V). */
 function box(B, c, A, u, v, w, hu, hv, hw, lay, col, em, inside, skip = 0, face = 0, su = 0, sw = 0) { // su, sw: rise along U and along W, for awnings and stairs
+  { const p = Math.max(hu, hv, hw), q = hu + hv + hw - p - Math.min(hu, hv, hw); B.lv = B.fix ?? (em > 0.5 ? BIG : q < 0.027 || p < 0.075 ? TINY : inside || q < 0.075 || p < 0.21 ? SMALL : BIG); } // by how thick and how long it is
   const { U, V, W } = A, F = [[W, U, V, hw, hu, hv, 1], [W, U, V, -hw, -hu, hv, 2], [U, W, V, hu, -hw, hv, 4], [U, W, V, -hu, hw, hv, 8], [V, U, W, hv, hu, -hw, 16], [V, U, W, -hv, hu, hw, 32]];
   const ox = c.x + U[0] * u + V[0] * v + W[0] * w, oy = c.y + U[1] * u + V[1] * v + W[1] * w, oz = c.z + U[2] * u + V[2] * v + W[2] * w;
   for (const [n, a, b, d, ea, eb, bit] of F) {
@@ -45,6 +53,7 @@ function furniture(B, c) {
   }
 }
 function rooftop(B, c, tint) {
+  B.lv = BIG;
   const A = AX[0], H = c.hy, X = c.hx, Z = c.hz, b = (u, y, w, hu, hv, hw, m, col, skip = 0) => box(B, c, A, u, y - H, w, hu, hv, hw, m, col, 0, 0, skip);
   if (c.roof === 'ac') { b(0, 0.7, 0, X, 0.52, Z, M.FLAT, [0.78, 0.78, 0.75]); b(0, 0.09, 0, X * 0.9, 0.09, Z * 0.9, M.FLAT, [0.3, 0.3, 0.3]); for (const s of [-0.5, 0.5]) { b(s * X, 1.235, 0, X * 0.4, 0.015, X * 0.4, M.FLAT, DK); b(s * X, 0.72, Z + 0.01, X * 0.42, 0.36, 0.012, M.METAL, [0.35, 0.36, 0.37]); } }
   else if (c.roof === 'bulk') { b(0, H, 0, X, H, Z, c.mf, c.tint, 32); b(0, 2 * H - 0.06, 0, X + 0.12, 0.08, Z + 0.12, M.CONCRETE, [0.9, 0.88, 0.84]); b(-X * 0.3, 1.05, Z + 0.02, 0.5, 1.05, 0.03, M.FLAT, [0.22, 0.26, 0.27]); }
@@ -61,9 +70,9 @@ function piece(B, c, flat) {
   const mf = flat && c.mf === M.METAL ? 15 : c.mf, mb = flat && c.mb === M.METAL ? 15 : c.mb, ms = flat && c.ms === M.METAL ? 15 : c.ms, mr = flat && c.mr === M.METAL ? 15 : c.mr; const T = c.tint, TB = c.tintB, metal = flat && c.mf === M.METAL;
   const fc = c.k === K.WALL && c.face !== undefined ? c.face + 1 : 0, put = (u, v, w, n, uu, vv, lay, inside, col, ao, fa) => B.v(c.x + U[0] * u + V[0] * v + W[0] * w, c.y + U[1] * u + V[1] * v + W[1] * w, c.z + U[2] * u + V[2] * v + W[2] * w, n[0], n[1], n[2], uu, vv, id, lay, inside, 0, col[0], col[1], col[2], ao, fa);
   // outline with jagged cracks
-  const pts = [], kind = [], P = c.p, E = c.e, n = P.length, rough = c.k !== K.PART && !(ms === M.METAL || ms === 15);
+  const pts = [], kind = [], own = [], P = c.p, E = c.e, n = P.length, rough = c.k !== K.PART && !(ms === M.METAL || ms === 15);
   for (let i = 0; i < n; i++) {
-    const a = P[i], b = P[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]), e = E[i]; pts.push(a); kind.push(e);
+    const a = P[i], b = P[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]), e = E[i]; own.push(pts.length); pts.push(a); kind.push(e);
     if (Math.abs(e) >= 16 && L > 0.35) {
       const m = Math.min(7, Math.max(2, Math.round(L / 0.3))), nx = (b[1] - a[1]) / L, ny = -(b[0] - a[0]) / L, s = e > 0 ? 1 : -1, seed = Math.abs(e), amp = rough ? 0.075 : 0.03;
       for (let j = 1; j < m; j++) { const jj = e > 0 ? j : m - j, q = ((hash3(seed, jj, 3) % 2000) / 1000 - 1) * amp * s, t = j / m; pts.push([a[0] + (b[0] - a[0]) * t + nx * q, a[1] + (b[1] - a[1]) * t + ny * q]); kind.push(e); }
@@ -71,12 +80,12 @@ function piece(B, c, flat) {
   }
   const N = pts.length, W1 = W, W2 = [-W[0], -W[1], -W[2]], glow = metal ? 2 : 0;
   // front and back faces
-  let k0 = put(0, 0, h, W1, c.cu, c.cv, mf, inn | glow, T, 1, fc), r = []; for (const p of pts) r.push(put(p[0], p[1], h, W1, c.cu + p[0], c.cv + p[1], mf, inn | glow, T, 1, fc)); for (let i = 0; i < N; i++) B.t(k0, r[i], r[(i + 1) % N]);
-  k0 = put(0, 0, -h, W2, c.cu, c.cv, mb, 1, TB); r = []; for (const p of pts) r.push(put(p[0], p[1], -h, W2, c.cu + p[0], c.cv + p[1], mb, 1, TB)); for (let i = 0; i < N; i++) B.t(k0, r[(i + 1) % N], r[i]);
+  let k0 = put(0, 0, h, W1, c.cu, c.cv, mf, inn | glow, T, 1, fc), r = []; for (const p of pts) r.push(put(p[0], p[1], h, W1, c.cu + p[0], c.cv + p[1], mf, inn | glow, T, 1, fc)); const torn = N > n, room = c.k === K.PART; B.lv = torn ? TORN : room ? SMALL : FRONT; for (let i = 0; i < N; i++) B.t(k0, r[i], r[(i + 1) % N]); if (torn) { B.lv = room ? SMALL : FRONT; for (let i = 1; i < n - 1; i++) B.t(r[own[0]], r[own[i]], r[own[i + 1]]); }
+  k0 = put(0, 0, -h, W2, c.cu, c.cv, mb, 1, TB); r = []; for (const p of pts) r.push(put(p[0], p[1], -h, W2, c.cu + p[0], c.cv + p[1], mb, 1, TB)); B.lv = torn ? TORN : room ? SMALL : BACK; for (let i = 0; i < N; i++) B.t(k0, r[(i + 1) % N], r[i]); if (torn) { B.lv = room ? SMALL : BACK; for (let i = 1; i < n - 1; i++) B.t(r[own[0]], r[own[i + 1]], r[own[i]]); }
   // sides
   for (let i = 0; i < N; i++) {
     const a = pts[i], b = pts[(i + 1) % N], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-4) continue; const nu = (b[1] - a[1]) / L, nv = -(b[0] - a[0]) / L, e = kind[i], crack = Math.abs(e) >= 16 && rough;
-    const nn = [U[0] * nu + V[0] * nv, U[1] * nu + V[1] * nv, U[2] * nu + V[2] * nv], end = fc && e !== 1 && Math.abs(e) < 16 && Math.abs(nu) > 0.9, lay = e === 1 ? mr : end ? mf : ms, col = e === 1 || end ? T : ms === 15 ? T : [1, 1, 1], ins = e === 1 || end ? (inn | glow) : inn; // the end of a wall at a street corner is finished like its face
+    const nn = [U[0] * nu + V[0] * nv, U[1] * nu + V[1] * nv, U[2] * nu + V[2] * nv], end = fc && e !== 1 && Math.abs(e) < 16 && Math.abs(nu) > 0.9, lay = e === 1 ? mr : end ? mf : ms, col = e === 1 || end ? T : ms === 15 ? T : [1, 1, 1], ins = e === 1 || end ? (inn | glow) : inn; B.lv = Math.abs(e) >= 16 ? EDGE : room ? SMALL : BIG; // the end of a wall at a street corner is finished like its face
     const s0 = c.cu + a[0] * Math.abs(nv) + a[1] * Math.abs(nu), rows = crack && c.t > 0.2 ? [h, 0, -h] : [h, -h]; let last = null;
     rows.forEach((w, ri) => {
       const mid = rows.length === 3 && ri === 1, j = (q) => mid ? ((hash3(id, i + q, 5) % 1000) / 1000) * 0.09 - 0.02 : 0, j0 = j(0), j1 = j(1), tw = rows.length === 3 ? (ri === 0 ? 0.35 : ri === 2 ? -0.35 : 0) : 0;
@@ -90,7 +99,7 @@ function piece(B, c, flat) {
     }
   }
   if (c.det) for (const d of c.det) if (d.out) { box(B, c, A, d.u, d.v, d.w, d.hu, d.hv, d.hw, d.m, d.c, d.em, 0, slab ? 2 : d.w - d.hw < h + 0.01 && !d.sw ? 2 : 0, 0, d.su, d.sw);
-    if (d.sg !== undefined) { const u0 = (d.sg % 2) * 0.5, v0 = Math.floor(d.sg / 2) / 12, k = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([p, q]) => put(d.u + p * (d.hu - 0.05), d.v + q * (d.hv - 0.04), d.w + d.hw + 0.004, W1, u0 + 0.004 + (p + 1) * 0.246, v0 + 0.002 + (1 - q) * 0.0396, 21, 0, [1, 1, 1], 1)); B.t(k[0], k[1], k[2]); B.t(k[0], k[2], k[3]); }
+    if (d.sg !== undefined) { B.lv = BIG; const u0 = (d.sg % 2) * 0.5, v0 = Math.floor(d.sg / 2) / 12, k = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([p, q]) => put(d.u + p * (d.hu - 0.05), d.v + q * (d.hv - 0.04), d.w + d.hw + 0.004, W1, u0 + 0.004 + (p + 1) * 0.246, v0 + 0.002 + (1 - q) * 0.0396, 21, 0, [1, 1, 1], 1)); B.t(k[0], k[1], k[2]); B.t(k[0], k[2], k[3]); }
   } else box(B, c, A, d.u, d.v, d.w, d.hu, d.hv, d.hw, flat && d.m === M.METAL ? 15 : d.m, d.c, d.em, d.w < -0.02 && !slab ? 1 : slab ? 1 : flat && d.m === M.METAL ? 2 : 0, d.w > h - 0.03 && !slab && !d.sw ? 2 : 0, 0, d.su, d.sw);
 }
 
@@ -105,18 +114,18 @@ void place( inout vec3 p, inout vec3 n ) {
 }`;
 export const CUT = ` // see-through hole between the camera and the car, so walls never hide the driving
 uniform vec3 uCar; uniform float uCut;
-bool cutaway( vec3 w ) { if ( uCut < 0.01 ) return false; vec3 a = cameraPosition, d = uCar - a; float L = length( d ), t = dot( w - a, d ) / ( L * L ); if ( t < -0.05 || t > 0.93 ) return false; float r = length( w - a - d * clamp( t, 0.0, 1.0 ) ), R = mix( 1.1, 2.3, t ) * uCut; float e = 1.0 - smoothstep( R * 0.72, R, r ); return e > 0.02 + 0.96 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ); }
+bool cutaway( vec3 w ) { if ( uCut < 0.01 ) return false; vec3 a = cameraPosition, d = uCar - a; float L = length( d ), t = dot( w - a, d ) / ( L * L ); if ( t < -0.05 || t > 0.93 ) return false; float r = length( w - a - d * clamp( t, 0.0, 1.0 ) ), R = mix( 1.1, 2.3, t ) * uCut; float e = 1.0 - smoothstep( R * 0.93, R, r ); return e > 0.02 + 0.96 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ); }
 `;
 
 export class Buildings {
   constructor(engine, city, tex) {
-    this.e = engine; this.city = city; const n = city.chunks.length, W = 512, H = Math.ceil(n / 128); this.W = W; this.H = H;
+    this.e = engine; this.city = city; const n = city.chunks.length, W = 512, rows = Math.ceil(n / 128), H = rows + Math.ceil(SLOTS / 128); this.W = W; this.H = H; // the last rows belong to broken lumps
     this.data = new Float32Array(W * H * 4); this.tex = new THREE.DataTexture(this.data, W, H, THREE.RGBAFormat, THREE.FloatType); this.tex.needsUpdate = true; engine.renderer.initTexture(this.tex);
     this.uni = { uXf: { value: this.tex }, uAlpha: { value: 1 }, tA: { value: tex.a }, tN: { value: tex.n }, tH: { value: tex.h }, uCar: shared.uCar, uCut: shared.uCut };
     { const t = performance.now(), D = (this.dress = dress(city)), F = D.faces; this.uni.tFace = { value: D.map.t }; this.uni.uFace = { value: F.map((f) => new THREE.Vector4(f.A.U[0], f.A.U[2], (f.L + 0.6) * D.map.PX + f.at[0] - (f.b.x * f.A.U[0] + f.b.z * f.A.U[2]) * D.map.PX, f.at[1])) }; this.uni.uFaceS = { value: new THREE.Vector3(D.map.PX, 1 / D.map.W, 1 / D.map.H) }; this.dressMs = performance.now() - t;
     }
-    this.last = []; this.stamp = new Int32Array(n).fill(-1); this.dirty = new Uint8Array(H); this.opaque = []; this.glass = [];
-    this.material(); this.verts = 0;
+    this.last = []; this.lastL = []; this.lumps = new Lumps(this, rows * 128); this.stamp = new Int32Array(rows * 128 + SLOTS).fill(-1); this.set = new Uint8Array(rows * 128 + SLOTS); this.dirty = new Uint8Array(H); this.opaque = []; this.glass = [];
+    this.material(); this.verts = 0; this.lumps.page(0); this.lumps.page(1); pit.pile = new Pile(this); // room for the first broken lumps is ready before anything breaks
   }
   material() {
     const U = this.uni, xfv = (s) => { Object.assign(s.uniforms, U); s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + XF); };
@@ -185,26 +194,41 @@ export class Buildings {
     for (let i = b.first; i < b.first + b.count; i++) {
       const c = C[i];
       if (c.k === K.GLASS) { const A = AX[c.orient], P = c.p, tw = b.style === 'tower' ? 255 : b.style === 'office' ? 190 : 0; for (const s of [1]) { const k = P.map((p) => G.v(c.x + A.U[0] * p[0] + A.V[0] * p[1], c.y + A.U[1] * p[0] + A.V[1] * p[1], c.z + A.U[2] * p[0] + A.V[2] * p[1], A.W[0] * s, A.W[1] * s, A.W[2] * s, 0, 0, i, 15, tw / 255, c.lit, c.tint[0], c.tint[1], c.tint[2])); G.t(k[0], k[1], k[2]); G.t(k[0], k[2], k[3]); } continue; }
-      if (c.k === K.FURN) furniture(B, c); else if (c.roof) rooftop(B, c); else piece(B, c, flat);
+      if (c.k === K.FURN) { B.fix = TINY; furniture(B, c); B.fix = undefined; } else if (c.roof) rooftop(B, c); else piece(B, c, flat);
     }
     const bs = new THREE.Sphere(new THREE.Vector3(b.x, b.H / 2, b.z), Math.hypot(b.W / 2 + 2, b.D / 2 + 2, b.H / 2 + 9));
-    const m = new THREE.Mesh(B.geometry(), this.mat); m.geometry.boundingSphere = bs.clone(); m.castShadow = m.receiveShadow = true; m.customDepthMaterial = this.depth; m.matrixAutoUpdate = false; this.e.scene.add(m); this.opaque.push(m); this.verts += B.n; this.tris = (this.tris || 0) + B.ni / 3;
+    const m = new THREE.Mesh(B.geometry(), this.mat); m.geometry.boundingSphere = bs.clone(); m.castShadow = m.receiveShadow = true; m.customDepthMaterial = this.depth; m.matrixAutoUpdate = false; this.e.scene.add(m); this.opaque.push(m); this.parts(m, b); this.verts += B.n; this.tris = (this.tris || 0) + B.ni / 3;
     if (G.n) { const g = new THREE.Mesh(G.geometry(), this.gmat); g.geometry.boundingSphere = bs.clone(); g.receiveShadow = true; g.matrixAutoUpdate = false; g.renderOrder = 10; this.e.scene.add(g); this.glass.push(g); } else this.glass.push(null);
   }
-  gone(list) { const D = this.data; for (const i of list) { const o = i * 16; D[o + 3] = 2; this.dirty[i >> 7] = 1; } }
+  /** Tell a building's mesh which run of triangles each pass gets. */
+  parts(m, b) {
+    const g = m.geometry, at = g.userData.at, run = (p, q) => { g.drawRange.start = at[p]; g.drawRange.count = at[q] - at[p]; }, E = this.e;
+    m.onBeforeRender = (R, s, cam) => {
+      if (cam !== E.camera) { if (m.woke) run(BIG, EDGE + 1); else run(BACK, SMALL); return; } const p = cam.position, d = Math.hypot(Math.max(0, Math.abs(p.x - b.x) - b.W / 2), Math.max(0, p.y - b.H), Math.max(0, Math.abs(p.z - b.z) - b.D / 2)) * cam.fov / 62 * 900 / E.renderer.domElement.height;
+      if (m.woke) run(BIG, EDGE + 1); else run(BACK, d < FAR_TINY ? TORN : d < FAR_SMALL ? TINY : SMALL);
+    };
+    m.onBeforeShadow = (R, o, cam, sc) => { const i = E.cull.slice(sc); if (m.woke) run(BIG, EDGE + 1); else run(FRONT, i ? SMALL : TINY); };
+  }
+  gone(list) { const D = this.data, C = this.city.chunks; for (let i of list) { if (i < C.length && C[i].k !== K.GLASS && C[i].k !== K.FURN) this.wake(C[i].b); if (i >= FRAG) { i = this.lumps.drop(i); if (i < 0) continue; } const o = i * 16; D[o + 3] = 2; this.dirty[i >> 7] = 1; } }
   /** Feed one physics tick: ids + transforms of every piece that moved. */
   tick(t, ids, xf, n) {
-    const D = this.data, C = this.city.chunks, NC = C.length;
-    for (const i of this.last) if (this.stamp[i] !== t) { const o = i * 16; for (let k = 0; k < 3; k++) { D[o + 8 + k] = D[o + k]; } for (let k = 4; k < 8; k++) D[o + 8 + k] = D[o + k]; this.dirty[i >> 7] = 1; }
-    const now = [];
+    const D = this.data, C = this.city.chunks, NC = C.length, L = this.lumps, base = L.base;
+    for (const list of [this.last, this.lastL]) for (const i of list) if (this.stamp[i] !== t) { const o = i * 16; if (D[o + 3] === 1) this.rest(i < NC ? C[i] : L.at[i - base], o); for (let k = 0; k < 3; k++) { D[o + 8 + k] = D[o + k]; } for (let k = 4; k < 8; k++) D[o + 8 + k] = D[o + k]; this.dirty[i >> 7] = 1; }
+    const now = [], nowL = []; // the crowd looks through `last`, so it holds whole pieces only
     for (let j = 0; j < n; j++) {
-      const i = ids[j]; if (i >= NC) continue; const o = i * 16, s = j * 7, c = C[i]; if (D[o + 3] > 1.5) continue; now.push(i); this.stamp[i] = t; this.dirty[i >> 7] = 1;
-      if (D[o + 3] < 0.5) { D[o + 8] = D[o + 9] = D[o + 10] = D[o + 12] = D[o + 13] = D[o + 14] = 0; D[o + 15] = 1; this.wake(c.b); } else for (let k = 0; k < 8; k++) if (k !== 3) D[o + 8 + k] = D[o + k];
+      let i = ids[j], c = C[i]; if (i >= NC) { if (i < FRAG) continue; const w = i; i = L.map.has(w) ? L.map.get(w) + base : L.make(w); if (i < 0) continue; c = L.at[i - base]; if (this.stamp[i] < 0 || D[i * 16 + 3] > 1.5) D[i * 16 + 3] = this.set[i] = 0; } const o = i * 16, s = j * 7; if (D[o + 3] > 1.5) continue; (i < NC ? now : nowL).push(i); this.stamp[i] = t; this.dirty[i >> 7] = 1;
+      if (D[o + 3] < 0.5) { D[o + 8] = D[o + 9] = D[o + 10] = D[o + 12] = D[o + 13] = D[o + 14] = 0; D[o + 15] = 1; if (i < NC) this.wake(c.b); else { D[o + 8] = NaN; } } else for (let k = 0; k < 8; k++) if (k !== 3) D[o + 8 + k] = D[o + k];
       const qx = xf[s + 3], qy = xf[s + 4], qz = xf[s + 5], qw = xf[s + 6], x = c.x, y = c.y, z = c.z, tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
-      D[o] = xf[s] - (x + qw * tx + qy * tz - qz * ty); D[o + 1] = xf[s + 1] - (y + qw * ty + qz * tx - qx * tz); D[o + 2] = xf[s + 2] - (z + qw * tz + qx * ty - qy * tx); D[o + 3] = 1; D[o + 4] = qx; D[o + 5] = qy; D[o + 6] = qz; D[o + 7] = qw;
+      D[o] = xf[s] - (x + qw * tx + qy * tz - qz * ty); D[o + 1] = xf[s + 1] - (y + qw * ty + qz * tx - qx * tz); D[o + 2] = xf[s + 2] - (z + qw * tz + qx * ty - qy * tx); D[o + 3] = 1; D[o + 4] = qx; D[o + 5] = qy; D[o + 6] = qz; D[o + 7] = qw; if (D[o + 8] !== D[o + 8]) for (let k = 0; k < 8; k++) if (k !== 3) D[o + 8 + k] = D[o + k]; // a new lump starts where it is
       if (qx * D[o + 12] + qy * D[o + 13] + qz * D[o + 14] + qw * D[o + 15] < 0) for (let k = 12; k < 16; k++) D[o + k] = -D[o + k];
     }
-    this.last = now;
+    this.last = now; this.lastL = nowL;
+  }
+  /** A piece has come to rest: the pile is that much higher now, and small stuff settles round it. */
+  rest(c, o) {
+    if (!c) return; const D = this.data, qx = D[o + 4], qy = D[o + 5], qz = D[o + 6], qw = D[o + 7], rot = (x, y, z) => { const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x); return [x + qw * tx + qy * tz - qz * ty, y + qw * ty + qz * tx - qx * tz, z + qw * tz + qx * ty - qy * tx]; };
+    const p = rot(c.x, c.y, c.z), k = c.c || c, l = c.l || c, x = p[0] + D[o], y = p[1] + D[o + 1], z = p[2] + D[o + 2]; if (y > 9 || k.k === K.FURN || k.k === K.ROOFTOP || k.k === K.GLASS) return; const up = Math.abs(rot(...AX[k.orient].W)[1]), w = Math.sqrt(l.area) / 2, top = y + up * l.t / 2 + Math.sqrt(1 - Math.min(1, up * up)) * w * 0.7; if (top < 0.1 || top > heap.at(x, z) + 1) return; // higher than that it lies on a floor that still stands
+    heap.raise(x, z, Math.max(0.5, w * (0.4 + 0.6 * up)), top); if (pit.bits && !this.set[o >> 4]) this.set[o >> 4] = 1, pit.bits.dress(x, top, z, w, k, BITS[k.mf] || BITS[4]);
   }
   wake(b) { const m = this.opaque[b]; if (m && !m.woke) { m.woke = 1; m.geometry.boundingSphere.radius += 45; if (this.glass[b]) this.glass[b].geometry.boundingSphere.radius += 45; } }
   /** Give the hole-cutting material to the few buildings near the line from the camera to the car. */
@@ -218,5 +242,5 @@ export class Buildings {
     const t = R.properties.get(this.tex).__webglTexture; R.state.activeTexture(gl.TEXTURE0); R.state.bindTexture(gl.TEXTURE_2D, t); const px = (k, v) => R.state.pixelStorei ? R.state.pixelStorei(k, v) : gl.pixelStorei(k, v); px(gl.UNPACK_FLIP_Y_WEBGL, false); px(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); px(gl.UNPACK_ALIGNMENT, 4); px(gl.UNPACK_ROW_LENGTH, 0); px(gl.UNPACK_SKIP_ROWS, 0); px(gl.UNPACK_SKIP_PIXELS, 0);
     for (let y = 0; y < this.H; y++) if (this.dirty[y]) { let e = y; while (e < this.H && this.dirty[e]) this.dirty[e++] = 0; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, this.W, e - y, gl.RGBA, gl.FLOAT, this.data, y * this.W * 4); y = e; }
   }
-  reset() { const D = this.data; for (let i = 0; i < this.city.chunks.length; i++) D[i * 16 + 3] = 0; this.dirty.fill(1); this.last = []; this.stamp.fill(-1); }
+  reset() { const D = this.data; this.lumps.reset(); this.opaque.forEach((m, i) => { if (!m?.woke) return; m.woke = 0; m.geometry.boundingSphere.radius -= 45; if (this.glass[i]) this.glass[i].geometry.boundingSphere.radius -= 45; }); for (let i = 0; i < this.stamp.length; i++) D[i * 16 + 3] = i < this.lumps.base ? 0 : 2; this.dirty.fill(1); this.last = []; this.lastL = []; this.stamp.fill(-1); this.set.fill(0); }
 }

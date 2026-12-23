@@ -51,8 +51,8 @@ export const PROP_NAMES = Object.keys(PROPS);
 
 // How each car drives. torque: engine, grip: tyres, ram: how easily it goes through walls, nitro: push, tank: how slowly the bottle empties.
 export const HANDLING = {
-  vette:   { torque: 1050, grip: 1.0,  ram: 1.0,  nitro: 1.0,  tank: 1.0 },
-  porsche: { torque: 980,  grip: 1.14, ram: 0.92, nitro: 0.95, tank: 1.25 },
-  kenmeri: { torque: 1120, grip: 0.88, ram: 1.35, nitro: 0.95, tank: 1.0 },
-  concept: { torque: 1300, grip: 1.06, ram: 0.85, nitro: 1.2,  tank: 0.85 },
+  vette:   { torque: 960,  grip: 1.0,  ram: 1.0,  nitro: 1.0,  tank: 1.0 },
+  porsche: { torque: 900,  grip: 1.14, ram: 0.92, nitro: 0.95, tank: 1.25 },
+  kenmeri: { torque: 1040, grip: 0.88, ram: 1.35, nitro: 0.95, tank: 1.0 },
+  concept: { torque: 1190, grip: 1.06, ram: 0.85, nitro: 1.2,  tank: 0.85 },
 };

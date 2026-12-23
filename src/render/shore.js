@@ -92,7 +92,7 @@ export class Shore {
       k.box(x1 + 1, W + 1.75, z, 5, 0.16, 12, wood, F.PLANK); k.box(x1 + 1, W + 3.1, z, 3, 2.4, 3, [0.33, 0.35, 0.36]); k.box(x1 + 1, W + 4.5, z, 4, 0.3, 4, WHITE);
     }
     for (const [x, z, c] of [[-262, -4, [0.05, 0.4, 0.12]], [-262, -16, [0.7, 0.05, 0.04]], [120, -240, [0.7, 0.05, 0.04]], [-60, 250, [0.05, 0.4, 0.12]]]) { k.rod([x, W - 1, z], [x, W + 1.2, z], 0.9, c); k.rod([x, W + 1.2, z], [x, W + 4, z], 0.25, c); k.box(x, W + 4.1, z, 0.4, 0.4, 0.4, c.map((v) => v * 2), F.LAMP); }
-    const g = k.build(); for (const m of sectors(g, this.mat, 16)) { m.castShadow = m.receiveShadow = true; this.e.scene.add(m); } this.tris = g.attributes.position.count / 3;
+    const g = k.build(); for (const m of sectors(g, this.mat, 16, true)) { m.castShadow = m.receiveShadow = true; this.e.scene.add(m); } this.tris = g.attributes.position.count / 3;
   }
   fleet() {
     const r = mulberry(12), G = Object.fromEntries(Object.entries(KINDS).map(([n, f]) => [n, f().build()])), L = (this.boats = []), add = (t, o) => L.push({ t, ph: r() * TAU, bob: r() * 9, ...o });

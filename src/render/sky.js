@@ -2,22 +2,22 @@ import * as THREE from 'three';
 // The sky is computed, not a photograph: scattered sunlight, a layer of volumetric clouds that drifts, thin high cloud, sun, moon and stars.
 // Everything that lights the scene (sun colour, ambient, haze, reflections) is read back from the same model.
 const RG = 6360, RT_ = 6460, BR = [5.802e-3, 13.558e-3, 33.1e-3], BO = [0.65e-3, 1.881e-3, 0.085e-3], E0 = 9.5, PI = Math.PI;
-export const SKY_AZ = Math.atan2(-0.62, 0.8);
+import { SKY_AZ } from './shared.js';
 
 // el, az: sun; k: sun strength; cover/dens: cumulus; ci: high cloud; mie: haze in the air; haze: ground haze; amb: fill; night 0..1; g: grade (see post.js)
 export const TIMES = {
-  morning: { name: ['Morning', 'Утро'], el: 19, az: 3.05, k: 1, mie: 1.2, haze: 0.5, amb: 0.85, night: 0, g: { con: 1.18, sat: 1.1, lo: [0.99, 1.0, 1.01], hi: [1.05, 1.0, 0.94], exp: 0.82 } },
-  day: { name: ['Afternoon', 'День'], el: 33, az: 1.3, k: 1, mie: 1.0, haze: 0.42, amb: 1.0, night: 0, g: { con: 1.18, sat: 1.12, lo: [0.99, 1.0, 1.008], hi: [1.055, 1.0, 0.94], exp: 0.88 } },
-  golden: { name: ['Golden hour', 'Золотой час'], el: 15, az: 1.05, k: 1.15, mie: 1.5, haze: 0.55, amb: 0.95, tint: [1.0, 0.955, 1.0], night: 0, g: { con: 1.18, sat: 1.12, lo: [0.992, 0.998, 1.008], hi: [1.05, 1.0, 0.94], exp: 0.8 } },
-  sunset: { name: ['Sunset', 'Закат'], el: 3.6, az: -0.4, k: 1.6, mie: 1.5, haze: 0.75, amb: 1.5, tint: [1.03, 0.93, 1.02], night: 0.6, g: { con: 1.2, sat: 1.2, lo: [0.96, 0.98, 1.07], hi: [1.06, 0.99, 0.94], exp: 0.78 } },
-  night: { name: ['Night', 'Ночь'], el: 38, az: 0.9, k: 0.045, mie: 0.8, haze: 1.0, amb: 1.5, night: 1, g: { con: 1.18, sat: 1.12, lo: [0.9, 0.98, 1.16], hi: [1.04, 1.0, 0.95], exp: 0.8 } },
+  morning: { name: ['Morning', 'Утро'], el: 14, az: 3.05, k: 1.05, mie: 1.7, haze: 1.15, amb: 0.95, tint: [0.99, 0.98, 1.02], night: 0, g: { con: 1.13, sat: 1.04, lo: [0.965, 1.0, 1.035], hi: [1.045, 1.0, 0.955], exp: 0.98 } },
+  day: { name: ['Afternoon', 'День'], el: 50, az: 1.3, k: 1, mie: 0.9, haze: 0.36, amb: 0.9, tint: [1.0, 0.975, 0.985], night: 0, g: { con: 1.15, sat: 1.1, lo: [0.99, 1.0, 1.01], hi: [1.02, 1.0, 0.975], exp: 0.98 } },
+  golden: { name: ['Golden hour', 'Золотой час'], el: 12, az: -0.02, k: 1.35, mie: 1.7, haze: 0.8, amb: 0.95, tint: [1.0, 0.975, 0.99], night: 0, g: { con: 1.13, sat: 1.1, lo: [0.97, 1.0, 1.03], hi: [1.06, 1.0, 0.92], exp: 0.95 } },
+  sunset: { name: ['Sunset', 'Закат'], el: 3.2, az: -0.4, k: 1.6, mie: 1.5, haze: 0.85, amb: 1.35, tint: [1.02, 0.93, 1.05], night: 0.6, g: { con: 1.12, sat: 1.1, lo: [0.93, 0.97, 1.1], hi: [1.05, 0.99, 0.95], exp: 0.88 } },
+  night: { name: ['Night', 'Ночь'], el: 38, az: 0.9, k: 0.075, mie: 0.8, haze: 1.0, amb: 1.5, night: 1, g: { con: 1.08, sat: 1.06, lo: [0.93, 0.99, 1.1], hi: [1.03, 1.0, 0.96], exp: 0.9 } },
 };
 export const WEATHER = {
   clear: { name: ['Fair', 'Ясно'], cover: 0.5, dens: 1, ci: 0.6, sun: 1, haze: 1, amb: 1, rain: 0, sat: 1 },
   cloudy: { name: ['Broken cloud', 'Облачно'], cover: 0.7, dens: 1.2, ci: 0.7, sun: 0.92, haze: 1.2, amb: 1.1, rain: 0, sat: 1 },
   rain: { name: ['Rain', 'Дождь'], cover: 0.93, dens: 1.5, ci: 1, sun: 0.1, haze: 3.4, amb: 1.7, rain: 0.8, sat: 0.9 },
   storm: { name: ['Thunderstorm', 'Гроза'], cover: 1.0, dens: 2.6, ci: 1, sun: 0.04, haze: 3.8, amb: 1.5, rain: 1, sat: 0.86 },
-  fog: { name: ['Fog', 'Туман'], cover: 0.75, dens: 1.2, ci: 1, sun: 0.4, haze: 13, amb: 1.4, rain: 0.12, sat: 0.92 },
+  fog: { name: ['Fog', 'Туман'], cover: 0.9, dens: 1.2, ci: 1, sun: 0.3, haze: 12, amb: 1.5, rain: 0.04, sat: 0.88 },
 };
 
 const od = (h) => [Math.exp(-h / 8), Math.exp(-h / 1.2), Math.max(0, 1 - Math.abs(h - 25) / 15)];
@@ -46,7 +46,7 @@ const CW = 4096, CH = 1024, TX = 24, TY = 10, DRIFT = 0.016;
 
 export class Sky {
   constructor(engine) {
-    this.e = engine; const R = (this.R = engine.renderer); this.sun = new THREE.Vector3(0, 1, 0); this.moon = 0; this.t = 0; this.wind = 0; this.tile = 0; this.time = 'day'; this.weather = 'clear'; this.flashK = 0;
+    this.e = engine; const R = (this.R = engine.renderer); this.sun = new THREE.Vector3(0, 1, 0); this.moon = 0; this.t = 0; this.wind = 77; this.tile = 0; this.time = 'day'; this.weather = 'clear'; this.flashK = 0;
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)); this.tri = new THREE.Mesh(g); this.tri.frustumCulled = false; this.sc = new THREE.Scene(); this.sc.add(this.tri); this.cam = new THREE.OrthographicCamera();
     const M = (fs, u) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, vertexShader: VS, fragmentShader: 'precision highp float; precision highp int; precision highp sampler3D; in vec2 vUv; out vec4 o;\n' + fs, uniforms: Object.fromEntries(Object.entries(u).map(([k, v]) => [k, { value: v }])) });
     const RT = (w, h, o = {}) => { const t = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, ...o }); t.texture.wrapS = THREE.RepeatWrapping; return t; };
@@ -78,9 +78,9 @@ export class Sky {
   }
   pass(m, rt) { const R = this.R, o = R.getRenderTarget(), ac = R.autoClear; R.autoClear = false; this.tri.material = m; R.setRenderTarget(rt); R.render(this.sc, this.cam); R.setRenderTarget(o); R.autoClear = ac; }
   dome() {
-    const S = this.e.shared, U = (this.dU = { ...S, tAtm: { value: this.atm.texture }, tA: { value: null }, tB: { value: null }, uMix: { value: 0 }, uDisc: { value: new THREE.Vector3() }, uMoon: { value: 0 }, uStars: { value: 0 }, uFlash: { value: 0 } });
+    const S = this.e.shared, U = (this.dU = { ...S, tAtm: { value: this.atm.texture }, tA: { value: null }, tB: { value: null }, uMix: { value: 0 }, uDisc: { value: new THREE.Vector3() }, uMoon: { value: 0 }, uStars: { value: 0 }, uFlash: { value: 0 }, uOver: { value: 0 } });
     const mat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: U, vertexShader: `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * mat4( mat3( modelViewMatrix ) ) * vec4( position, 1.0 ); gl_Position = p.xyww; }`,
-      fragmentShader: this.e.AIR + LOOK + `uniform sampler2D tAtm, tA, tB; uniform float uMix, uMoon, uStars, uFlash, uTime; uniform vec3 uDisc; varying vec3 vD;
+      fragmentShader: this.e.AIR + LOOK + `uniform sampler2D tAtm, tA, tB; uniform float uMix, uMoon, uStars, uFlash, uTime, uOver; uniform vec3 uDisc; varying vec3 vD;
       float h31( vec3 p ) { p = fract( p * vec3( 0.1031, 0.1030, 0.0973 ) ); p += dot( p, p.yxz + 33.33 ); return fract( ( p.x + p.y ) * p.z ); }
       float n3( vec3 p ) { vec3 i = floor( p ), f = fract( p ); f = f * f * ( 3.0 - 2.0 * f ); float s = 0.0; for ( int k = 0; k < 8; k++ ) { vec3 c = vec3( k & 1, ( k >> 1 ) & 1, ( k >> 2 ) & 1 ), w = mix( 1.0 - f, f, c ); s += w.x * w.y * w.z * h31( i + c ); } return s; }
       void main(){ vec3 d = normalize( vD ); vec2 u = skyUv( d ); vec3 c = texture2D( tAtm, u ).rgb; vec4 cl = mix( texture2D( tA, u ), texture2D( tB, u ), uMix ); float cs = dot( d, uSun );
@@ -88,6 +88,7 @@ export class Sky {
         if ( uMoon > 0.5 ) { float md = smoothstep( 0.99984, 0.99988, cs ); c = mix( c, vec3( 1.5, 1.45, 1.3 ) * ( 0.7 + 0.45 * n3( d * 320.0 ) ), md ) + vec3( 0.05, 0.06, 0.09 ) * pow( max( cs, 0.0 ), 260.0 ) + vec3( 0.016, 0.02, 0.03 ) * pow( max( cs, 0.0 ), 20.0 ); }
         else c += uDisc * ( smoothstep( 0.999955, 0.999975, cs ) * 420.0 + 1.1 * pow( max( cs, 0.0 ), 1400.0 ) + 0.10 * pow( max( cs, 0.0 ), 90.0 ) );
         c = c * cl.a + cl.rgb * ( 1.0 + uFlash * 9.0 ) + uFlash * vec3( 0.5, 0.55, 0.75 ) * ( 1.0 - cl.a );
+        if ( uOver > 0.0 && d.y > 0.0 ) { vec2 cp = d.xz / ( d.y + 0.15 ) * 1.05 + uTime * vec2( 0.016, 0.007 ); float a = n3( vec3( cp, uTime * 0.012 ) ), b = n3( vec3( cp * 2.6 + a * 1.6, 4.0 + uTime * 0.02 ) ), e = n3( vec3( cp * 6.3 + b * 1.9, 9.0 + uTime * 0.03 ) ), f = a * 0.5 + b * 0.32 + e * 0.18; c *= mix( 1.0, mix( 0.4, 1.55, smoothstep( 0.24, 0.76, f ) ), uOver * smoothstep( 0.0, 0.12, d.y ) ); } // ragged bellies of low cloud
         float h = exp( -max( d.y, 0.0 ) * 26.0 ) * clamp( uHaze * 0.5, 0.0, 0.93 ); h = max( h, 1.0 - exp( -max( uHaze - 4.0, 0.0 ) * 0.28 * exp( -max( d.y, 0.0 ) * 2.2 ) ) ); c = mix( c, airlight( d ), h ); gl_FragColor = vec4( c, 1.0 ); }` });
     const m = (this.mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 5), mat)); m.frustumCulled = false; m.renderOrder = 5; this.e.scene.add(m);
   }
@@ -95,16 +96,16 @@ export class Sky {
   set(time = this.time, weather = this.weather) {
     this.time = time; this.weather = weather; const T = TIMES[time], W = WEATHER[weather], el = T.el * PI / 180, az = SKY_AZ + T.az, S = this.e.shared, s = this.sun.set(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)), v = s.toArray(), night = T.night === 1, mie = T.mie; S.uSun.value.copy(s);
     const st = sunT(RG + 0.2, s.y, mie), mx = Math.max(...st), kS = night ? T.k : T.k, sunE = st.map((x) => x * E0 * kS); if (night) { sunE[0] *= 0.72; sunE[1] *= 0.86; sunE[2] *= 1.25; }
-    const gain = (night ? T.k * 0.95 : 1.9 * T.amb), tint = T.tint || (night ? [1.12, 1.0, 0.84] : [1.0, 0.945, 1.03]), sky = (d) => scatter(d, v, mie).map((x, i) => x * gain * tint[i]);
+    const gain = (night ? 0.043 : 1.9 * T.amb), tint = T.tint || (night ? [1.12, 1.0, 0.84] : [1.0, 0.945, 1.03]), sky = (d) => scatter(d, v, mie).map((x, i) => x * gain * tint[i]);
     // average of the whole sky and of the horizon
     const A = [0, 0, 0], Hz = [0, 0, 0]; let w = 0; for (let i = 0; i < 6; i++) for (let j = 0; j < 12; j++) { const e = (i + 0.5) / 6 * PI / 2, a = j / 12 * 6.2832 + 0.2, c = sky([Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)]), k = Math.cos(e) * Math.sin(e); w += k; c.forEach((x, q) => (A[q] += Math.min(x, 6) * k)); } A.forEach((_, q) => (A[q] /= w)); for (let j = 0; j < 12; j++) { const a = az + PI * (0.35 + 1.3 * j / 11), c = sky([Math.cos(a) * 0.998, 0.05, Math.sin(a) * 0.998]); c.forEach((x, q) => (Hz[q] += x / 12)); }
     const sunLum = 0.3 * sunE[0] + 0.6 * sunE[1] + 0.1 * sunE[2], over = Math.max(0, Math.min(1, (W.cover - 0.72) / 0.21)) * (weather === 'fog' ? 0.6 : 1); // under full cloud the sky is grey and lit from above
     const lumA = 0.3 * A[0] + 0.6 * A[1] + 0.1 * A[2], dk = weather === 'storm' && !night ? 0.5 : 0.85, G = [0.97, 1, 1.06].map((x) => x * (lumA * 0.7 + sunLum * Math.max(s.y, 0.08) * 0.075) * dk ).map((x, i) => x + (night ? lumA * [6.4, 5.8, 5.2][i] * dk : 0)), mix = (a, b, k) => a.map((x, i) => x + (b[i] - x) * k), amb = mix(A, G, over).map((x) => x * W.amb), hz = mix(Hz, G.map((x) => x * 0.74), over);
     const u = this.atmM.uniforms; u.mie.value = mie; u.tint.value.set(...tint); u.gain.value = gain; u.grey.value = over; u.greyC.value.set(...G.map((x) => x * (night ? 2.1 : 1))); const c = this.cloudM.uniforms; c.sunE.value.set(...sunE.map((x) => x * (night ? 1.6 : 1) * (1 - 0.8 * over))); c.amb.value.set(...mix(A, G, over)).multiplyScalar(night ? 1 + 2.2 * over : weather === 'storm' ? 0.62 : 1); c.cover.value = W.cover; c.dens.value = W.dens; c.ci.value = W.ci; c.over.value = over;
-    const E = this.e, csm = E.csm, li = sunE.map((x) => x * W.sun); csm.lightDirection.copy(s).negate(); csm.lights.forEach((l) => { l.intensity = 1; l.color.setRGB(...li); }); S.uSunCol.value.setRGB(...li.map((x) => x / 5.4)); { const g = 0.3 * hz[0] + 0.6 * hz[1] + 0.1 * hz[2]; S.uFogCol.value.setRGB(...hz.map((x, i) => (g + (x - g) * 0.55) * [0.97, 0.965, 1.04][i])); } { const g = 0.3 * amb[0] + 0.55 * amb[1] + 0.15 * amb[2]; S.uAmb.value.setRGB(...amb.map((x) => (g + (x - g) * 0.42) * (night ? 2.2 : 1.25))); } S.uHaze.value = T.haze * W.haze; S.uNight.value = Math.max(T.night, weather === 'storm' ? 0.55 : weather === 'rain' ? 0.3 : 0); S.uRain.value = W.rain; S.uShCl.value = W.sun > 0.5 ? (weather === 'cloudy' ? 0.8 : 0.5) : 0;
-    this.dU.uDisc.value.set(...li); this.dU.uMoon.value = night ? 1 : 0; this.dU.uStars.value = night ? 1 : 0; const gm = this.envM.uniforms.gnd.value.set(...li.map((x, i) => [0.2, 0.185, 0.165][i] * (x * Math.max(s.y, 0) / PI * 0.8 + amb[i])));
-    this.pass(this.atmM, this.atm); this.fill(); E.scene.environmentIntensity = this.fill0 = W.amb * (night ? 2.1 : 1); const old = this.env, ec = this.envM.uniforms; ec.tCl.value = this.cl[0].texture; this.pass(this.envM, this.envRT); this.env = this.pmrem.fromEquirectangular(this.envRT.texture); E.scene.environment = this.env.texture; old?.dispose();
-    const g = T.g; this.grade = { ...g, sat: g.sat * W.sat, max: night ? 1.75 : 2.6, sunLum, over }; this.version = (this.version || 0) + 1; this.e.onMood?.(this);
+    const E = this.e, csm = E.csm, li = sunE.map((x) => x * W.sun); csm.lightDirection.copy(s).negate(); csm.lights.forEach((l) => { l.intensity = 1; l.color.setRGB(...li); }); S.uSunCol.value.setRGB(...li.map((x) => x / 5.4)); { const g = 0.3 * hz[0] + 0.6 * hz[1] + 0.1 * hz[2]; S.uFogCol.value.setRGB(...hz.map((x, i) => (g + (x - g) * 0.55) * [0.97, 0.965, 1.04][i])); } { const g = 0.3 * amb[0] + 0.55 * amb[1] + 0.15 * amb[2]; S.uAmb.value.setRGB(...amb.map((x) => (g + (x - g) * 0.42) * (night ? 1.3 : 1.25))); } S.uHaze.value = (weather === 'fog' ? Math.max(T.haze, 0.95) : T.haze) * W.haze; S.uNight.value = Math.max(T.night, weather === 'storm' ? 0.4 : weather === 'rain' ? 0.18 : 0); S.uRain.value = W.rain; S.uShCl.value = W.sun > 0.5 ? (weather === 'cloudy' ? 0.8 : 0.5) : 0;
+    this.dU.uDisc.value.set(...li); this.dU.uMoon.value = night ? 1 : 0; this.dU.uStars.value = night ? 1 : 0; this.dU.uOver.value = over; const gm = this.envM.uniforms.gnd.value.set(...li.map((x, i) => [0.2, 0.185, 0.165][i] * (x * Math.max(s.y, 0) / PI * 0.8 + amb[i])));
+    this.pass(this.atmM, this.atm); this.fill(); E.scene.environmentIntensity = this.fill0 = W.amb * (night ? 1.25 : 1); const old = this.env, ec = this.envM.uniforms; ec.tCl.value = this.cl[0].texture; this.pass(this.envM, this.envRT); this.env = this.pmrem.fromEquirectangular(this.envRT.texture); E.scene.environment = this.env.texture; old?.dispose();
+    const g = T.g, cold = Math.min(1, W.rain * 1.2) * (night ? 0.4 : 1), tone = (c, d) => c.map((x, i) => x + (d[i] - x) * cold); this.grade = { ...g, lo: tone(g.lo, [0.95, 1.0, 1.05]), hi: tone(g.hi, [0.975, 1.0, 1.015]), sat: g.sat * W.sat, max: night ? 1.75 : 2.6, sunLum, over }; this.version = (this.version || 0) + 1; this.e.onMood?.(this);
   }
   fill() { const c = this.cloudM.uniforms; c.wind.value = this.wind; this.cl[0].scissorTest = false; this.pass(this.cloudM, this.cl[0]); this.wind += DRIFT; this.tile = 0; this.t = 0; this.same = true; this.dU.tA.value = this.dU.tB.value = this.cl[0].texture; }
   /** One tile of the next cloud picture per frame, blended in slowly, so moving clouds cost almost nothing. */
