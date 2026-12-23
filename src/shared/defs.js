@@ -15,6 +15,8 @@ MAP.island = MAP.half + MAP.road / 2 + MAP.edge; // half extent of the island
 export const blockCenter = (i) => -MAP.half + MAP.pitch * (i + 0.5);
 export const BLOCK_HALF = (MAP.pitch - MAP.road) / 2;
 export const WATER_Y = -3.2;
+// The stone quay outside the sea wall, south (side 0, +z) and east (side 1, +x): height of its top, width, and from where to where it runs.
+export const QUAY = { y: -1.25, w: 7, sides: [[-118, 140], [-78, 108]] };
 
 // axis frames: U (along), V (up in the face), W (outward)
 export const AX = [
@@ -46,3 +48,11 @@ export const PROPS = {
   container:{ h: [1.22, 1.3, 3.05], mass: 1500, tough: 0 },
 };
 export const PROP_NAMES = Object.keys(PROPS);
+
+// How each car drives. torque: engine, grip: tyres, ram: how easily it goes through walls, nitro: push, tank: how slowly the bottle empties.
+export const HANDLING = {
+  vette:   { torque: 1050, grip: 1.0,  ram: 1.0,  nitro: 1.0,  tank: 1.0 },
+  porsche: { torque: 980,  grip: 1.14, ram: 0.92, nitro: 0.95, tank: 1.25 },
+  kenmeri: { torque: 1120, grip: 0.88, ram: 1.35, nitro: 0.95, tank: 1.0 },
+  concept: { torque: 1300, grip: 1.06, ram: 0.85, nitro: 1.2,  tank: 0.85 },
+};

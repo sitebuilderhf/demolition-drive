@@ -81,7 +81,7 @@ export class Structure {
     // design stress of the undamaged building defines each storey's capacity
     this.cap = new Float32Array(b.floors); this.area0 = new Float32Array(b.floors);
     for (let s = 0; s < b.floors; s++) { const r = this.stress(s); this.cap[s] = r.mean * b.sf; this.area0[s] = r.A; }
-    this.mass0 = this.massAbove(0).m; this.fallen = false; this.toppled = new Uint8Array(b.floors);
+    this.mass0 = this.massAbove(0).m; this.massT = this.massAbove(-1).m; this.fallen = false; this.toppled = new Uint8Array(b.floors);
   }
   /** Dijkstra from the foundations: horizontal travel is expensive, resting on something is nearly free. */
   solve() {
@@ -129,9 +129,14 @@ export class Structure {
   }
   hurt(chunkId, amount) { const s = this.owner.get(chunkId); if (s && s.alive) { s.hp = Math.max(0.05, s.hp - amount); this.touch(); } }
   /** A heavy hit racks the whole frame around it, not just the pieces it touches. */
-  shock(level, x, z, E, R) {
-    const L = this.byStorey[Math.min(level, this.b.floors - 1)], k = Math.min(1, E / 5e5) * 0.2; if (!L) return;
+  shock(level, x, z, E, R, most = 0.2) {
+    const L = this.byStorey[Math.min(level, this.b.floors - 1)], k = Math.min(1, E / 5e5) * most; if (!L) return;
     for (const q of L) if (q.alive) { const d = Math.hypot(q.x - x, q.z - z); if (d < R) q.hp = Math.max(0.12, q.hp - k * (1 - d / R)); }
+    this.touch();
+  }
+  /** The ground jumps: a sound building only loses its windows, one that is already hurt may go. */
+  jolt(k) {
+    for (let s = 0; s < Math.min(2, this.b.floors); s++) { let left = 0, all = 0; for (const q of this.byStorey[s]) { all += q.A; if (q.alive) left += q.A * q.hp; } const hurt = left < all * 0.85; for (const q of this.byStorey[s]) if (q.alive) q.hp = Math.min(q.hp, Math.max(hurt ? 0.3 : 0.96, q.hp - k * (hurt ? 0.1 : 0.03))); }
     this.touch();
   }
   touch() { this.dirty = true; this.active = true; }

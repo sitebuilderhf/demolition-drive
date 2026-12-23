@@ -1,11 +1,12 @@
 import { generateCity } from '../shared/city.js';
-import { K, KTOUGH, AX, PROPS, MAP, WATER_Y, BASE_Y, blockCenter, BLOCK_HALF } from '../shared/defs.js';
+import { K, KTOUGH, AX, PROPS, MAP, WATER_Y, BASE_Y, blockCenter, BLOCK_HALF, QUAY } from '../shared/defs.js';
 import { mulberry, clamp } from '../shared/util.js';
 import { buildBonds, Structure } from './structure.js';
 import { Car } from './car.js';
 import { Man } from './man.js';
+import { Powers } from './powers.js';
 
-export const L_STATIC = 0, L_DEBRIS = 1, L_CAR = 2, L_PART = 3;
+export const L_STATIC = 0, L_DEBRIS = 1, L_CAR = 2, L_PART = 3, L_LIGHT = 4; // light: small rubble in a busy collapse, it lands on things but ignores other moving rubble
 // record kinds
 const GROUND = 0, CHUNK = 1, ISLAND = 2, LOOSE = 3, CAR = 4, PROP = 5, PART = 6;
 const SKIN = 0.012;          // pieces are modelled a hair smaller than drawn so neighbours never start interlocked
@@ -22,20 +23,21 @@ export class Sim {
     this.rec = new Array(n).fill(null);     // body record per piece (null while part of a section)
     this.tough = new Float32Array(n);
     this.byPtr = new Map(); this.byIdx = new Map(); this.moving = new Set();
-    this.breaks = []; this.events = []; this.cold = new Map(); this.warm = []; this.fxCount = 0; this.delayed = []; this.score = 0;
+    this.breaks = []; this.events = []; this.cold = new Map(); this.warm = []; this.fxCount = 0; this.delayed = []; this.ring = []; this.score = 0;
     this.outIds = new Int32Array(n + this.NP + 16); this.outXf = new Float32Array((n + this.NP + 16) * 7); this.outN = 0;
     this._world(); this._shapes(); this._ground(); this._chunks(); this._props();
     this.bonds = buildBonds(this.city);
     this.structures = this.city.buildings.map((b) => new Structure(this, b));
     this.car = new Car(this);
-    this.man = new Man(this);
+    this.man = new Man(this); this.gk = 1;
+    this.powers = new Powers(this);
     this.ps.OptimizeBroadPhase();
   }
   _world() {
     const J = this.J, s = new J.JoltSettings();
     s.mMaxBodies = 40000; s.mMaxBodyPairs = 65536; s.mMaxContactConstraints = 13000; s.mMaxWorkerThreads = 0;
-    const NL = 4, pf = new J.ObjectLayerPairFilterTable(NL);
-    for (const [a, b] of [[0, 1], [0, 2], [0, 3], [1, 1], [1, 2], [1, 3], [3, 3]]) pf.EnableCollision(a, b);
+    const NL = 5, pf = new J.ObjectLayerPairFilterTable(NL);
+    for (const [a, b] of [[0, 1], [0, 2], [0, 3], [1, 1], [1, 2], [1, 3], [3, 3], [0, 4], [2, 4]]) pf.EnableCollision(a, b);
     const bp = new J.BroadPhaseLayerInterfaceTable(NL, 2), b0 = new J.BroadPhaseLayer(0), b1 = new J.BroadPhaseLayer(1);
     bp.MapObjectToBroadPhaseLayer(0, b0); for (let i = 1; i < NL; i++) bp.MapObjectToBroadPhaseLayer(i, b1);
     s.mObjectLayerPairFilter = pf; s.mBroadPhaseLayerInterface = bp; s.mObjectVsBroadPhaseLayerFilter = new J.ObjectVsBroadPhaseLayerFilterTable(bp, 2, pf, NL);
@@ -79,7 +81,7 @@ export class Sim {
   makeBody(shape, x, y, z, q, dyn, layer, o = {}) {
     const J = this.J; this.r2.Set(x, y, z);
     const st = new J.BodyCreationSettings(shape, this.r2, q || this.qi, dyn ? J.EMotionType_Dynamic : J.EMotionType_Static, layer);
-    st.mAllowDynamicOrKinematic = !o.fixed; st.mFriction = o.friction ?? 0.75; st.mRestitution = o.rest ?? 0.04; st.mLinearDamping = o.ld ?? 0.03; st.mAngularDamping = o.ad ?? 0.12; st.mMaxLinearVelocity = layer === L_CAR ? 130 : 40; st.mMaxAngularVelocity = layer === L_CAR ? 24 : 14;
+    st.mAllowDynamicOrKinematic = !o.fixed; st.mFriction = o.friction ?? 0.75; st.mRestitution = o.rest ?? 0.04; st.mLinearDamping = o.ld ?? 0.03; st.mAngularDamping = o.ad ?? 0.12; st.mMaxLinearVelocity = layer === L_CAR ? 130 : 58; st.mMaxAngularVelocity = layer === L_CAR ? 24 : 14;
     if (o.mass) { st.mOverrideMassProperties = J.EOverrideMassProperties_CalculateInertia; st.mMassPropertiesOverride.mMass = o.mass; }
     if (o.ccd) st.mMotionQuality = J.EMotionQuality_LinearCast;
     const b = this.bi.CreateBody(st); J.destroy(st);
@@ -107,6 +109,7 @@ export class Sim {
     const o = MAP.half + MAP.road / 2;
     kerb(-I, o, I, I); kerb(-I, -I, I, -o); kerb(-I, -o + 0.3, -o, o - 0.3); kerb(o, -o + 0.3, I, o - 0.3);
     { const w = I - 0.45, t = 0.3, h = 1.05; for (const [x, z, a, b] of [[0, w, I, t], [0, -w, I, t], [w, 0, t, I], [-w, 0, t, I]]) this.hull([[-a, -0.5, -b], [a, -0.5, -b], [-a, -0.5, b], [a, -0.5, b], [-a, h, -b], [a, h, -b], [-a, h, b], [a, h, b]], x, 0, z, null, 0.25).wall = true; } // sea wall
+    QUAY.sides.forEach(([a0, a1], s) => this.hull([a0, a1].flatMap((a) => [I - 0.3, I + QUAY.w].flatMap((d) => [WATER_Y - 2, QUAY.y].map((y) => (s ? [d, y, a] : [a, y, d])))), 0, 0, 0, null, 0.9));
     for (const r of this.city.ramps) {
       const N = r.kind === 'big' ? 12 : 6, dx = -Math.sin(r.dir), dz = -Math.cos(r.dir), sx = -dz, sz = dx, w = r.w / 2, ex = r.kind === 'big' ? 1.6 : 1.35;
       const base = Math.abs(r.x) % 74 > 7.5 && r.kind === 'big' && Math.abs(r.z) < MAP.half ? BASE_Y : 0;
@@ -159,7 +162,7 @@ export class Sim {
   // ------------------------------------------------------------- contact hot path
   _contact(pa, pb, pm, ps, added) {
     const a = this.byPtr.get(pa), b = this.byPtr.get(pb); if (!a || !b) return;
-    const brk = a.brk || b.brk, car = a.kind === CAR || b.kind === CAR;
+    this.nc++; const brk = a.brk || b.brk, car = a.kind === CAR || b.kind === CAR;
     if (!brk && !car && !added) return; const fz = a.frozen || b.frozen;
     const F = this.J.HEAPF32, U = this.J.HEAPU32, m = pm >> 2, S = ps >> 2;
     const nx = F[m + 4], ny = F[m + 5], nz = F[m + 6];
@@ -173,7 +176,7 @@ export class Sim {
     const vn = (vax - vbx) * nx + (vay - vby) * ny + (vaz - vbz) * nz;
     if (car) { // light rubble gets shoved aside
       const o = a.kind === CAR ? b : a;
-      if (!o.st && o.kind !== ISLAND && o.kind !== CAR) { const s = o.kind === PROP ? (o.car ? 2 : 3) : PLOW, i = o === b ? S + 4 : S + 2, j = o === b ? S + 2 : S + 4; F[i] = s; F[i + 1] = s; F[j] = o.car ? 0.42 : 0.6; F[j + 1] = o.car ? 0.12 : 0.22; F[S] = Math.min(F[S], o.car ? 0.2 : 0.35); }
+      if (!o.st && (o.kind !== ISLAND || this.plow > 5) && o.kind !== CAR) { const s = (o.kind === PROP ? (o.car ? 2 : 3) : PLOW) * this.plow, i = o === b ? S + 4 : S + 2, j = o === b ? S + 2 : S + 4; F[i] = s; F[i + 1] = s; const w = this.plow > 5 ? 0.08 : this.plow > 1.5 ? 0.8 : 1; F[j] = (o.car ? 0.42 : 0.6) * w; F[j + 1] = (o.car ? 0.12 : 0.22) * w; F[S] = Math.min(F[S], o.car ? 0.2 : 0.35); }
       else if (o.kind === GROUND) F[S] = 0.3;
       if (vn > 1.5) this.car.hit(o, vn, px, py, pz, o === b ? nx : -nx, o === b ? ny : -ny, o === b ? nz : -nz);
     }
@@ -183,6 +186,7 @@ export class Sim {
     if (fz && (car ? vn > 0.8 : vn > 3 && (a.frozen ? b : a).mass * vn > 900)) this.warm.push(a.frozen ? a : b);
     const bed = (r, o) => r.st || (o.kind === ISLAND && r.kind !== CAR && r.mass < o.mass * 0.5 && r.vx * r.vx + r.vy * r.vy + r.vz * r.vz < 5);
     const ma = bed(a, b) ? 1e9 : a.mass, mb = bed(b, a) ? 1e9 : b.mass, me = Math.min(ma * mb / (ma + mb), 45000), E = 0.5 * me * vn * vn;
+    if (added && vn > 4 && (a.kind === ISLAND && b.kind !== CAR || b.kind === ISLAND && a.kind !== CAR)) { const m = Math.max(a.kind === ISLAND ? a.mass : 0, b.kind === ISLAND ? b.mass : 0); if (m > 25000 && py < 9) this.powers.slams.push({ x: px, y: py, z: pz, E: 0.5 * Math.min(m, 4e5) * vn * vn }); }
     if (!brk) { if (E > 900 && vn > 2.2) this.breaks.push({ tap: 1, a, b, E, vn, px, py, pz, nx, ny, nz }); if (a.boom || b.boom) this.boomHit(a, b, E); return; }
     let ca = -1, cb = -1, ta = 1e12, tb = 1e12;
     if (a.brk) { if (a.kind === PROP) ta = a.tough; else { ca = this.chunkAt(a, U[m + 9]); ta = this.tough[ca] * (a.kind === ISLAND ? 0.55 : 1); } }
@@ -204,8 +208,8 @@ export class Sim {
     const drive = this.man.on ? this.idle || (this.idle = {}) : input; this.idle && (this.idle.reset = input.reset, this.idle.hand = this.man.on && this.car.speed < 2.5 ? 1 : 0);
     if (!this.structures[0].u0) for (const s of this.structures) s.baseline();
     this.tick++; this.events.length = 0; this.fxCount = 0; this.lastDt = dt;
-    const act = this.ps.GetNumActiveBodies(this.J.EBodyType_RigidBody), subs = act < 700 ? 2 : 1, h = dt / subs;
-    this.active = act;
+    const act = this.ps.GetNumActiveBodies(this.J.EBodyType_RigidBody), subs = act < 420 && !(this.nc > 3200) ? 2 : 1; this.nc = 0; const h = dt / subs;
+    this.active = act; this.plow = this.powers.jug > 0 ? 6 : this.car.boosting ? 1.8 : 1.3; this.effort(act); this.powers.pre(dt);
     for (let i = 0; i < subs; i++) {
       this.sub = this.tick * 4 + i; this.breaks.length = 0; this.pushed = [];
       this.car.pre(h, drive);
@@ -218,11 +222,19 @@ export class Sim {
     this.settle();
     for (const s of this.structures) s.update(this.tick, dt);
     if (this.delayed.length) { const now = this.delayed.filter((d) => d.at <= this.tick); this.delayed = this.delayed.filter((d) => d.at > this.tick); for (const d of now) d.fn(); }
+    if (this.ring.length) this.ring = this.ring.filter((q) => { if (q.at > this.tick) return true; const c = q.hit[0]; if (this.state[c] === 0) { this.freeStatic(...q.hit, null, 0.9); this.structures[this.city.chunks[c].b].touch(); } return false; });
     this.car.post(dt, drive);
     this.man.step(dt, input);
+    this.powers.post(dt);
     this.calm();
     if (this.tick % 30 === 0) this.housekeep();
     this.collect();
+  }
+  layer(r) { return r.mass < [0, 150, 700, 1500][this.tier || 0] ? L_LIGHT : L_DEBRIS; }
+  /** The solver works hard while little moves and eases off as more falls, so a collapse never stalls the game. */
+  effort(act) {
+    const t = act < 260 ? 0 : act < 520 ? 1 : act < 900 ? 2 : 3; if (t === this.tier || (t < this.tier && this.tick - this.tierAt < 40)) return; this.tier = t; this.tierAt = this.tick;
+    const P = this.ps.GetPhysicsSettings(); P.mNumVelocitySteps = [8, 6, 4, 3][t]; P.mNumPositionSteps = [2, 2, 1, 1][t]; P.mTimeBeforeSleep = [0.3, 0.3, 0.2, 0.15][t]; this.ps.SetPhysicsSettings(P);
   }
   resolve() {
     for (const r of this.pushed) if (!r.dead) {
@@ -262,7 +274,7 @@ export class Sim {
   smash(c, k, spread, R) {
     const C = this.city.chunks, bz = this.bonds, c0 = C[c];
     const T = this.structures[c0.b], sp = Math.hypot(k.vx, k.vy, k.vz);
-    this.freeStatic(c, k.vx, k.vy, k.vz, k.px, k.py, k.pz, k);
+    this.freeStatic(c, k.vx, k.vy, k.vz, k.px, k.py, k.pz, k, k.by.kind === CAR ? 1.02 : 0.72);
     const q = [c], seen = new Set(q);
     for (let h = 0; h < q.length && spread > 0; h++) for (let e = bz.start[q[h]]; e < bz.start[q[h] + 1]; e++) {
       const o = bz.to[e]; if (seen.has(o)) continue; seen.add(o); if (this.state[o] !== 0) continue;
@@ -272,17 +284,17 @@ export class Sim {
       const cost = this.tough[o] * 0.9; if (near > R || spread < cost || d.k === K.SLAB && d.y < k.py - 0.2) continue;
       spread -= cost; const f = 0.55 * (1 - near / (R + 0.6)); this.freeStatic(o, k.vx * f, k.vy * f, k.vz * f, k.px, k.py, k.pz, null); q.push(o);
     }
-    if (k.E > 6000 && c0.k !== K.FURN && c0.k !== K.PART) T.shock(c0.k === K.SLAB ? c0.level - 1 : c0.level, k.px, k.pz, k.E, k.by.kind === ISLAND ? 7.5 : 6);
+    if (k.E > 6000 && c0.k !== K.FURN && c0.k !== K.PART) { const drop = k.by.kind === ISLAND && k.by.mass > 30000; T.shock(c0.k === K.SLAB ? c0.level - 1 : c0.level, k.px, k.pz, k.E, drop ? 11 : k.by.kind === ISLAND ? 7.5 : 6, drop ? 0.42 : 0.2); } // a block of storeys coming down overloads the floor under it, which then fails in turn
     T.touch();
     this.addScore(c0.k === K.FURN ? 300 : c0.k === K.GLASS ? 150 : 900 * Math.min(3, c0.area));
   }
-  freeStatic(c, vx, vy, vz, px, py, pz, k) {
+  freeStatic(c, vx, vy, vz, px, py, pz, k, keep = 0.72) {
     const d = this.city.chunks[c], r = this.rec[c]; if (this.state[c] !== 0) return;
     if (d.k === K.GLASS) return this.breakGlass(c, vx, vy, vz);
     this.state[c] = 2; r.st = false; r.brk = false; r.kind = LOOSE; r.solid = [c]; r.born = this.tick; this.thawChunk(d);
-    this.bi.SetMotionType(r.id, this.J.EMotionType_Dynamic, this.J.EActivation_Activate); this.bi.SetObjectLayer(r.id, L_DEBRIS);
+    this.bi.SetMotionType(r.id, this.J.EMotionType_Dynamic, this.J.EActivation_Activate); this.bi.SetObjectLayer(r.id, this.layer(r));
     const s = this.rng, sp = Math.hypot(vx, vy, vz), j = 0.1 * sp + 0.2;
-    this.v1.Set(vx * 0.72 + (s() - 0.5) * j, vy * 0.72 + s() * j * 0.6, vz * 0.72 + (s() - 0.5) * j);
+    this.v1.Set(vx * keep + (s() - 0.5) * j, vy * keep + s() * j * 0.6, vz * keep + (s() - 0.5) * j);
     const sz = Math.max(d.hx, d.hy, d.hz), w = Math.min(7, sp * 0.22 / Math.max(0.4, sz)); this.v2.Set((s() - 0.5) * w, (s() - 0.5) * w, (s() - 0.5) * w);
     this.bi.SetLinearAndAngularVelocity(r.id, this.v1, this.v2); this.moving.add(r);
     this.fx('burst', k ? (d.x + px) / 2 : d.x, k ? (d.y + py) / 2 : d.y, k ? (d.z + pz) / 2 : d.z, clamp(sp / 30, 0.12, 1), d.mf * 32 + d.k, vx, vy, vz);
@@ -394,7 +406,7 @@ export class Sim {
     // tiny leftovers turn into particles once the scene is busy
     if ((this.moving.size > MAX_LOOSE && this.rng() < 0.6) || d.k === K.FURN && this.rng() < 0.5) { this.state[c] = 3; this.gone.push(c); this.fx('burst', p[0], p[1], p[2], 0.5, d.mf * 32 + d.k, v[0], v[1], v[2]); return; }
     this.state[c] = 2; this.q1.Set(src.q[0], src.q[1], src.q[2], src.q[3]);
-    const b = this.makeBody(this.chunkShape(d), p[0], p[1], p[2], this.q1, true, L_DEBRIS, { friction: 0.8 });
+    const b = this.makeBody(this.chunkShape(d), p[0], p[1], p[2], this.q1, true, this.layer(d), { friction: 0.8 });
     const r = this.reg(b, { kind: LOOSE, st: false, brk: false, solid: [c], chunk: c, mass: d.mass, rx: d.x, ry: d.y, rz: d.z, born: this.tick }); this.rec[c] = r;
     const s = this.rng; this.v1.Set(v[0] * keep + (s() - 0.5) * 1.6, v[1] * keep * 0.7 + s() * 0.6, v[2] * keep + (s() - 0.5) * 1.6); this.v2.Set(src.wx + (s() - 0.5) * 2, src.wy + (s() - 0.5) * 2, src.wz + (s() - 0.5) * 2);
     this.bi.SetLinearAndAngularVelocity(r.id, this.v1, this.v2); this.moving.add(r);
@@ -404,16 +416,16 @@ export class Sim {
   boomHit(a, b, E) { for (const r of [a, b]) if (r.boom && !r.dead) { const o = r === a ? b : a; const need = r.type === 'tanker' ? 60000 : 3500; if (E > need && (o.kind === CAR || E > need * 3)) this.boom(r, 3); } }
   boom(r, delay) { if (r.lit) return; r.lit = true; this.delayed.push({ at: this.tick + delay, fn: () => { this.pose(r); const p = r.p, R = r.boom; r.boom = 0; this.explode(p[0], p[1], p[2], R, r); } }); }
   explode(x, y, z, R, self, o) {
-    const C = this.city.chunks, S = R * (o ? o.p || 20000 : 26000);
+    if (o) R *= this.powers.mods.boom; const C = this.city.chunks, S = R * (o ? o.p || 27000 : 30000); this.powers.scare(x, z, R * 7);
     this.emit({ t: 'boom', x, y, z, r: R, g: o ? 1 : 0, w: o?.w ?? -1, car: o?.car ? 1 : 0 }); this.man.blast(x, y, z, R);
     for (const b of this.city.buildings) {
       const dx = Math.max(0, Math.abs(x - b.x) - b.W / 2 - 1), dz = Math.max(0, Math.abs(z - b.z) - b.D / 2 - 1); if (dx * dx + dz * dz > R * R) continue;
       let any = false;
       for (let i = b.first; i < b.first + b.count; i++) if (this.state[i] === 0) {
-        const c = C[i], ex = c.x - x, ey = c.y - y, ez = c.z - z, d = Math.hypot(ex, ey, ez) || 0.01; if (d > R * (c.k === K.GLASS ? 1.9 : 1)) continue;
-        const f = 1 - d / (R * (c.k === K.GLASS ? 1.9 : 1)), E = S * (o ? clamp(9 / b.floors, 0.5, 1) : 1) * f * f * (0.7 + this.rng() * 0.6);
+        const c = C[i], ex = c.x - x, ey = c.y - y, ez = c.z - z, d = Math.hypot(ex, ey, ez) || 0.01; if (d > R) continue;
+        const f = 1 - d / R, E = S * (o ? clamp(9 / b.floors, 0.5, 1) : 1) * f * f * (0.7 + this.rng() * 0.6);
         if (c.k === K.GLASS) { this.breakGlass(i, ex / d * 9 * f, 2, ez / d * 9 * f); continue; }
-        if (E > this.tough[i]) { const v = 5 + 17 * f; this.freeStatic(i, ex / d * v, ey / d * v + 3 * f, ez / d * v, x, y, z, null); any = true; } else if (c.k === K.COL || c.k === K.WALL) this.structures[b.id].hurt(i, clamp(E / this.tough[i] * 0.6, 0, 0.6));
+        if (E > this.tough[i]) { const v = 7 + 25 * f, hit = [i, ex / d * v, ey / d * v + 4 * f, ez / d * v, x, y, z]; if (d > 5) this.ring.push({ at: this.tick + 1 + ((d - 5) / 2.6 | 0), hit }); else { this.freeStatic(...hit, null, 0.9); any = true; } } // the blast travels outwards, a few metres per tick else if (c.k === K.COL || c.k === K.WALL) this.structures[b.id].hurt(i, clamp(E / this.tough[i] * 0.6, 0, 0.6));
       }
       if (any) this.structures[b.id].touch();
     }
@@ -428,7 +440,7 @@ export class Sim {
       this.bi.SetLinearAndAngularVelocity(r.id, this.v1, this.v2);
       if (r.kind === PROP && r.car && !r.boom && !r.blown && (o?.hit === r || d < R * 0.62)) { r.blown = true; r.boom = r.mass > 2000 ? 8.5 : 6.5; this.emit({ t: 'fire', i: r.prop }); this.boom(r, 18 + Math.floor(this.rng() * 55)); } // the fuel goes up a moment later
     }
-    this.addScore(5000);
+    this.addScore(5000); this.powers.wave(x, y, z, R, o?.car);
   }
   /** A blast against a section that is already falling: tear out what it reaches and let the rest split. */
   blastIsland(r, x, y, z, R, S) {
@@ -446,15 +458,16 @@ export class Sim {
    * bodies, so thousands of pieces can lie around for free. Anything that disturbs them wakes them up again.
    */
   calm() {
-    let n = this.tick % 6;
+    const hot = this.tier > 1, m0 = hot ? 4 : 6, soon = hot ? 0.5 : 1; let n = this.tick % m0;
     for (const r of this.moving) {
-      if (n++ % 6 || r.frozen || r.kind === ISLAND && r.mass > 60000) continue; if (!r.body.IsActive()) continue;
+      if (n++ % m0 || r.frozen || r.kind === ISLAND && r.mass > 60000) continue; if (!r.body.IsActive()) continue;
+      if (hot && r.kind === LOOSE && !r.light && this.layer(r) === L_LIGHT) { r.light = true; this.bi.SetObjectLayer(r.id, L_LIGHT); }
       r.stamp = -1; this.vel(r); r.stamp = -1; const v = r.vx * r.vx + r.vy * r.vy + r.vz * r.vz + 0.3 * (r.wx * r.wx + r.wy * r.wy + r.wz * r.wz);
       if (v > 0.3 && this.cold.size && r.kind !== ISLAND) { this.box(r); this.thawBox(r.bb, r.cy); }
-      if (v < 0.9 && this.tick - (r.born || 0) > 45) {
+      if (v < 0.9 && this.tick - (r.born || 0) > 45 * soon) {
         r.still = (r.still || 0) + 1;
-        if (r.still === 3 || r.still === 7) { const m = r.body.GetMotionProperties(), k = r.still === 3 ? 1 : 3; m.SetLinearDamping(1.6 * k); m.SetAngularDamping(2.5 * k); r.damp = true; }
-        if (r.kind === LOOSE && (r.still > 6 && v < 0.12 || r.still > 13)) this.freeze(r);
+        if (r.still === (hot ? 1 : 3) || r.still === 7) { const m = r.body.GetMotionProperties(), k = r.still < 4 ? 1 : 3; m.SetLinearDamping(1.6 * k); m.SetAngularDamping(2.5 * k); r.damp = true; }
+        if (r.kind === LOOSE && (r.still > (hot ? 3 : 6) && v < (hot ? 0.5 : 0.12) || r.still > 13 * soon)) this.freeze(r);
       } else if (v > 2.5) { r.still = 0; if (r.damp) this.undamp(r); }
     }
   }
@@ -468,14 +481,14 @@ export class Sim {
   unhash(r) { const c = this.cold.get(r.cell); if (c) { c.delete(r); if (!c.size) this.cold.delete(r.cell); } r.frozen = false; }
   thaw(r) {
     if (!r.frozen) return; this.unhash(r); r.st = false; r.still = 0; r.born = this.tick; r.slept = false;
-    this.bi.SetObjectLayer(r.id, L_DEBRIS); this.bi.SetMotionType(r.id, this.J.EMotionType_Dynamic, this.J.EActivation_Activate); this.undamp(r);
+    r.light = this.layer(r) === L_LIGHT; this.bi.SetObjectLayer(r.id, r.light ? L_LIGHT : L_DEBRIS); this.bi.SetMotionType(r.id, this.J.EMotionType_Dynamic, this.J.EActivation_Activate); this.undamp(r);
   }
   /** Wake locked rubble that touches a box and sits above height y. */
-  thawBox(b, y) {
+  thawBox(b, y, max = 1e9) {
     if (!this.cold.size) return; const e = 0.07, x0 = Math.floor((b[0] - 3) / 4), x1 = Math.floor((b[3] + 3) / 4), z0 = Math.floor((b[2] - 3) / 4), z1 = Math.floor((b[5] + 3) / 4);
     for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
       const c = this.cold.get((i + 512) * 1024 + j + 512); if (!c) continue;
-      for (const r of [...c]) { const q = r.bb; if (q[1] + q[4] > 2 * y && q[0] < b[3] + e && q[3] > b[0] - e && q[1] < b[4] + e && q[4] > b[1] - e && q[2] < b[5] + e && q[5] > b[2] - e) this.thaw(r); }
+      for (const r of [...c]) { const q = r.bb; if (q[1] + q[4] > 2 * y && q[0] < b[3] + e && q[3] > b[0] - e && q[1] < b[4] + e && q[4] > b[1] - e && q[2] < b[5] + e && q[5] > b[2] - e) { this.thaw(r); if (--max <= 0) return; } }
     }
   }
   housekeep() {

@@ -2,16 +2,16 @@ import * as THREE from 'three';
 import { K, M, AX } from '../shared/defs.js';
 import { hash3 } from '../shared/util.js';
 import { shared, NOISE } from './engine.js';
-import { SCALE } from './matlib.js';
+import { SCALE, DEPTH } from './matlib.js'; import { dress } from './dress.js';
 
 const CM = 1 / 1.35; // tints may exceed one
 class Buf { // growable vertex store
   constructor(n) { this.cap = n; this.n = 0; this.ni = 0; this.alloc(n); this.idx = new Uint32Array(n * 2); }
   alloc(n) { const g = (T, k, o) => { const a = new T(n * k); if (o) a.set(o); return a; }; this.P = g(Float32Array, 3, this.P); this.N = g(Int8Array, 4, this.N); this.U = g(Float32Array, 2, this.U); this.D = g(Uint8Array, 4, this.D); this.C = g(Uint8Array, 4, this.C); this.I = g(Float32Array, 1, this.I); this.cap = n; }
-  v(x, y, z, nx, ny, nz, u, v, id, lay, inside, em, r, g, b, ao) {
+  v(x, y, z, nx, ny, nz, u, v, id, lay, inside, em, r, g, b, ao, face) {
     if (this.n >= this.cap) this.alloc(Math.ceil(this.cap * 1.6)); const i = this.n++;
     this.P[i * 3] = x; this.P[i * 3 + 1] = y; this.P[i * 3 + 2] = z; this.N[i * 4] = nx * 127; this.N[i * 4 + 1] = ny * 127; this.N[i * 4 + 2] = nz * 127; this.U[i * 2] = u; this.U[i * 2 + 1] = v; this.I[i] = id;
-    this.D[i * 4] = lay; this.D[i * 4 + 1] = inside; this.D[i * 4 + 2] = Math.min(255, em * 32); this.D[i * 4 + 3] = 0; const c = (q) => Math.max(0, Math.min(255, q * CM * 255)); this.C[i * 4] = c(r); this.C[i * 4 + 1] = c(g); this.C[i * 4 + 2] = c(b); this.C[i * 4 + 3] = (ao ?? 1) * 255; return i;
+    this.D[i * 4] = lay; this.D[i * 4 + 1] = inside; this.D[i * 4 + 2] = Math.min(255, em * 32); this.D[i * 4 + 3] = face || 0; const c = (q) => Math.max(0, Math.min(255, q * CM * 255)); this.C[i * 4] = c(r); this.C[i * 4 + 1] = c(g); this.C[i * 4 + 2] = c(b); this.C[i * 4 + 3] = (ao ?? 1) * 255; return i;
   }
   t(a, b, c) { if (this.ni + 3 > this.idx.length) { const o = this.idx; this.idx = new Uint32Array(Math.ceil(o.length * 1.6)); this.idx.set(o); } this.idx[this.ni++] = a; this.idx[this.ni++] = b; this.idx[this.ni++] = c; }
   geometry() {
@@ -21,12 +21,12 @@ class Buf { // growable vertex store
 }
 
 /** A box in the piece's own frame. skip: bitmask of faces to leave out (1:+W 2:-W 4:+U 8:-U 16:+V 32:-V). */
-function box(B, c, A, u, v, w, hu, hv, hw, lay, col, em, inside, skip = 0) {
+function box(B, c, A, u, v, w, hu, hv, hw, lay, col, em, inside, skip = 0, face = 0, su = 0, sw = 0) { // su, sw: rise along U and along W, for awnings and stairs
   const { U, V, W } = A, F = [[W, U, V, hw, hu, hv, 1], [W, U, V, -hw, -hu, hv, 2], [U, W, V, hu, -hw, hv, 4], [U, W, V, -hu, hw, hv, 8], [V, U, W, hv, hu, -hw, 16], [V, U, W, -hv, hu, hw, 32]];
   const ox = c.x + U[0] * u + V[0] * v + W[0] * w, oy = c.y + U[1] * u + V[1] * v + W[1] * w, oz = c.z + U[2] * u + V[2] * v + W[2] * w;
   for (const [n, a, b, d, ea, eb, bit] of F) {
-    if (skip & bit) continue; const s = Math.sign(d), k = []; const ua = c.cu + u, vb = c.cv + v;
-    for (const [p, q] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) k.push(B.v(ox + n[0] * d + a[0] * ea * p + b[0] * eb * q, oy + n[1] * d + a[1] * ea * p + b[1] * eb * q, oz + n[2] * d + a[2] * ea * p + b[2] * eb * q, n[0] * s, n[1] * s, n[2] * s, ua + Math.abs(ea) * p, vb + Math.abs(eb) * q, c.id, lay, inside, em, col[0], col[1], col[2]));
+    if (skip & bit) continue; const s = Math.sign(d), k = []; const ua = c.cu + u, vb = c.cv + v, sl = su || sw, nl = Math.hypot(1, su, sw), nr = sl && n === V ? [0, 1, 2].map((i) => (V[i] - U[i] * su - W[i] * sw) / nl) : n;
+    for (const [p, q] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const x = n[0] * d + a[0] * ea * p + b[0] * eb * q, y = n[1] * d + a[1] * ea * p + b[1] * eb * q, z = n[2] * d + a[2] * ea * p + b[2] * eb * q, up = sl ? su * (x * U[0] + y * U[1] + z * U[2]) + sw * (x * W[0] + y * W[1] + z * W[2]) : 0; k.push(B.v(ox + x + V[0] * up, oy + y + V[1] * up, oz + z + V[2] * up, nr[0] * s, nr[1] * s, nr[2] * s, ua + Math.abs(ea) * p, vb + Math.abs(eb) * q, c.id, lay, inside, em, col[0], col[1], col[2], 1, face)); }
     B.t(k[0], k[1], k[2]); B.t(k[0], k[2], k[3]);
   }
 }
@@ -59,7 +59,7 @@ function rooftop(B, c, tint) {
 function piece(B, c, flat) {
   const A = AX[c.orient], { U, V, W } = A, h = c.t / 2, slab = c.k === K.SLAB, inn = c.k === K.PART || c.k === K.COL || (slab && c.mf !== M.ROOF) ? 1 : 0, id = c.id;
   const mf = flat && c.mf === M.METAL ? 15 : c.mf, mb = flat && c.mb === M.METAL ? 15 : c.mb, ms = flat && c.ms === M.METAL ? 15 : c.ms, mr = flat && c.mr === M.METAL ? 15 : c.mr; const T = c.tint, TB = c.tintB, metal = flat && c.mf === M.METAL;
-  const put = (u, v, w, n, uu, vv, lay, inside, col, ao) => B.v(c.x + U[0] * u + V[0] * v + W[0] * w, c.y + U[1] * u + V[1] * v + W[1] * w, c.z + U[2] * u + V[2] * v + W[2] * w, n[0], n[1], n[2], uu, vv, id, lay, inside, 0, col[0], col[1], col[2], ao);
+  const fc = c.k === K.WALL && c.face !== undefined ? c.face + 1 : 0, put = (u, v, w, n, uu, vv, lay, inside, col, ao, fa) => B.v(c.x + U[0] * u + V[0] * v + W[0] * w, c.y + U[1] * u + V[1] * v + W[1] * w, c.z + U[2] * u + V[2] * v + W[2] * w, n[0], n[1], n[2], uu, vv, id, lay, inside, 0, col[0], col[1], col[2], ao, fa);
   // outline with jagged cracks
   const pts = [], kind = [], P = c.p, E = c.e, n = P.length, rough = c.k !== K.PART && !(ms === M.METAL || ms === 15);
   for (let i = 0; i < n; i++) {
@@ -71,16 +71,16 @@ function piece(B, c, flat) {
   }
   const N = pts.length, W1 = W, W2 = [-W[0], -W[1], -W[2]], glow = metal ? 2 : 0;
   // front and back faces
-  let k0 = put(0, 0, h, W1, c.cu, c.cv, mf, inn | glow, T), r = []; for (const p of pts) r.push(put(p[0], p[1], h, W1, c.cu + p[0], c.cv + p[1], mf, inn | glow, T)); for (let i = 0; i < N; i++) B.t(k0, r[i], r[(i + 1) % N]);
+  let k0 = put(0, 0, h, W1, c.cu, c.cv, mf, inn | glow, T, 1, fc), r = []; for (const p of pts) r.push(put(p[0], p[1], h, W1, c.cu + p[0], c.cv + p[1], mf, inn | glow, T, 1, fc)); for (let i = 0; i < N; i++) B.t(k0, r[i], r[(i + 1) % N]);
   k0 = put(0, 0, -h, W2, c.cu, c.cv, mb, 1, TB); r = []; for (const p of pts) r.push(put(p[0], p[1], -h, W2, c.cu + p[0], c.cv + p[1], mb, 1, TB)); for (let i = 0; i < N; i++) B.t(k0, r[(i + 1) % N], r[i]);
   // sides
   for (let i = 0; i < N; i++) {
     const a = pts[i], b = pts[(i + 1) % N], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-4) continue; const nu = (b[1] - a[1]) / L, nv = -(b[0] - a[0]) / L, e = kind[i], crack = Math.abs(e) >= 16 && rough;
-    const nn = [U[0] * nu + V[0] * nv, U[1] * nu + V[1] * nv, U[2] * nu + V[2] * nv], lay = e === 1 ? mr : ms, col = e === 1 ? T : ms === 15 ? T : [1, 1, 1], ins = e === 1 ? (inn | glow) : inn;
+    const nn = [U[0] * nu + V[0] * nv, U[1] * nu + V[1] * nv, U[2] * nu + V[2] * nv], end = fc && e !== 1 && Math.abs(e) < 16 && Math.abs(nu) > 0.9, lay = e === 1 ? mr : end ? mf : ms, col = e === 1 || end ? T : ms === 15 ? T : [1, 1, 1], ins = e === 1 || end ? (inn | glow) : inn; // the end of a wall at a street corner is finished like its face
     const s0 = c.cu + a[0] * Math.abs(nv) + a[1] * Math.abs(nu), rows = crack && c.t > 0.2 ? [h, 0, -h] : [h, -h]; let last = null;
     rows.forEach((w, ri) => {
       const mid = rows.length === 3 && ri === 1, j = (q) => mid ? ((hash3(id, i + q, 5) % 1000) / 1000) * 0.09 - 0.02 : 0, j0 = j(0), j1 = j(1), tw = rows.length === 3 ? (ri === 0 ? 0.35 : ri === 2 ? -0.35 : 0) : 0;
-      const m2 = [nn[0] + W[0] * tw, nn[1] + W[1] * tw, nn[2] + W[2] * tw], cur = [put(a[0] + nu * j0, a[1] + nv * j0, w, m2, s0, w, lay, ins, col, mid ? 1 : 0.9), put(b[0] + nu * j1, b[1] + nv * j1, w, m2, s0 + L, w, lay, ins, col, mid ? 1 : 0.9)];
+      const m2 = [nn[0] + W[0] * tw, nn[1] + W[1] * tw, nn[2] + W[2] * tw], fs = e === 1 || end ? fc : 0, cur = [put(a[0] + nu * j0, a[1] + nv * j0, w, m2, s0, w, lay, ins, col, mid ? 1 : 0.9, fs), put(b[0] + nu * j1, b[1] + nv * j1, w, m2, s0 + L, w, lay, ins, col, mid ? 1 : 0.9, fs)];
       if (last) { B.t(last[0], cur[0], cur[1]); B.t(last[0], cur[1], last[1]); } last = cur;
     });
     // steel left sticking out of a broken edge; it starts hidden inside the neighbouring piece
@@ -89,7 +89,9 @@ function piece(B, c, flat) {
       for (const [d, k] of [[-0.02, 0], [len * 0.6, 0.35], [len, 1]]) { const ring = []; for (let q = 0; q < 3; q++) { const an = q * 2.094, tu = Math.cos(an) * R, tw = Math.sin(an) * R; ring.push(B.v(c.x + U[0] * (mu + nu * d - nv * (tu + bu * k)) + V[0] * (mv + nv * d + nu * (tu + bu * k)) + W[0] * (tw + bw * (1 - k * 0.4)), c.y + U[1] * (mu + nu * d - nv * (tu + bu * k)) + V[1] * (mv + nv * d + nu * (tu + bu * k)) + W[1] * (tw + bw * (1 - k * 0.4)), c.z + U[2] * (mu + nu * d - nv * (tu + bu * k)) + V[2] * (mv + nv * d + nu * (tu + bu * k)) + W[2] * (tw + bw * (1 - k * 0.4)), W[0] * Math.sin(an) - nn[1] * Math.cos(an), W[1] * Math.sin(an) + nn[0] * Math.cos(an), W[2] * Math.sin(an), 0, d, id, 15, 0, 0, 0.3, 0.19, 0.13)); } if (prev) for (let q = 0; q < 3; q++) { const z = (q + 1) % 3; B.t(prev[q], ring[q], ring[z]); B.t(prev[q], ring[z], prev[z]); } prev = ring; }
     }
   }
-  if (c.det) for (const d of c.det) box(B, c, A, d.u, d.v, d.w, d.hu, d.hv, d.hw, flat && d.m === M.METAL ? 15 : d.m, d.c, d.em, d.w < -0.02 && !slab ? 1 : slab ? 1 : flat && d.m === M.METAL ? 2 : 0, d.w > h - 0.03 && !slab ? 2 : 0);
+  if (c.det) for (const d of c.det) if (d.out) { box(B, c, A, d.u, d.v, d.w, d.hu, d.hv, d.hw, d.m, d.c, d.em, 0, slab ? 2 : d.w - d.hw < h + 0.01 && !d.sw ? 2 : 0, 0, d.su, d.sw);
+    if (d.sg !== undefined) { const u0 = (d.sg % 2) * 0.5, v0 = Math.floor(d.sg / 2) / 12, k = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([p, q]) => put(d.u + p * (d.hu - 0.05), d.v + q * (d.hv - 0.04), d.w + d.hw + 0.004, W1, u0 + 0.004 + (p + 1) * 0.246, v0 + 0.002 + (1 - q) * 0.0396, 21, 0, [1, 1, 1], 1)); B.t(k[0], k[1], k[2]); B.t(k[0], k[2], k[3]); }
+  } else box(B, c, A, d.u, d.v, d.w, d.hu, d.hv, d.hw, flat && d.m === M.METAL ? 15 : d.m, d.c, d.em, d.w < -0.02 && !slab ? 1 : slab ? 1 : flat && d.m === M.METAL ? 2 : 0, d.w > h - 0.03 && !slab && !d.sw ? 2 : 0, 0, d.su, d.sw);
 }
 
 const XF = `
@@ -110,41 +112,69 @@ export class Buildings {
   constructor(engine, city, tex) {
     this.e = engine; this.city = city; const n = city.chunks.length, W = 512, H = Math.ceil(n / 128); this.W = W; this.H = H;
     this.data = new Float32Array(W * H * 4); this.tex = new THREE.DataTexture(this.data, W, H, THREE.RGBAFormat, THREE.FloatType); this.tex.needsUpdate = true; engine.renderer.initTexture(this.tex);
-    this.uni = { uXf: { value: this.tex }, uAlpha: { value: 1 }, tA: { value: tex.a }, tN: { value: tex.n }, uCar: shared.uCar, uCut: shared.uCut };
+    this.uni = { uXf: { value: this.tex }, uAlpha: { value: 1 }, tA: { value: tex.a }, tN: { value: tex.n }, tH: { value: tex.h }, uCar: shared.uCar, uCut: shared.uCut };
+    { const t = performance.now(), D = (this.dress = dress(city)), F = D.faces; this.uni.tFace = { value: D.map.t }; this.uni.uFace = { value: F.map((f) => new THREE.Vector4(f.A.U[0], f.A.U[2], (f.L + 0.6) * D.map.PX + f.at[0] - (f.b.x * f.A.U[0] + f.b.z * f.A.U[2]) * D.map.PX, f.at[1])) }; this.uni.uFaceS = { value: new THREE.Vector3(D.map.PX, 1 / D.map.W, 1 / D.map.H) }; this.dressMs = performance.now() - t;
+    }
     this.last = []; this.stamp = new Int32Array(n).fill(-1); this.dirty = new Uint8Array(H); this.opaque = []; this.glass = [];
     this.material(); this.verts = 0;
   }
   material() {
-    const m = (this.mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, side: THREE.FrontSide })), U = this.uni, xfv = (s) => { Object.assign(s.uniforms, U); s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + XF); };
-    this.e.setup(m, 'bld', (s) => {
+    const U = this.uni, xfv = (s) => { Object.assign(s.uniforms, U); s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + XF); };
+    // two versions: only walls that may stand between the camera and the car can have a hole in them. The rest never discard, so the card can skip what is hidden
+    const wall = (cut) => this.e.setup(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, side: THREE.FrontSide }), cut ? 'bldcut' : 'bld', (s) => {
       xfv(s);
-      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec2 aUv; attribute vec4 aData, aCol; varying vec2 vU; varying vec4 vC; varying vec3 vRest; flat varying vec4 vD;`)
-        .replace('#include <beginnormal_vertex>', `vec3 objectNormal = normal, placed = position; place( placed, objectNormal ); vU = aUv; vD = aData; vC = vec4( aCol.rgb * 1.35, aCol.a ); vRest = position;`).replace('#include <begin_vertex>', `vec3 transformed = placed;`);
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec2 aUv; attribute vec4 aData, aCol; uniform vec4 uFace[88]; uniform vec3 uFaceS; varying vec2 vU, vG; varying vec4 vC; varying vec3 vRest; flat varying vec4 vD;`)
+        .replace('#include <beginnormal_vertex>', `vec3 objectNormal = normal, placed = position; place( placed, objectNormal ); vU = aUv; vD = aData; vC = vec4( aCol.rgb * 1.35, aCol.a ); if ( aData.x < 2.5 ) vC.rgb = mix( vec3( dot( vC.rgb, vec3( 0.3, 0.59, 0.11 ) ) ), vC.rgb, 0.45 ); vRest = position; vG = vec2( 0.0 ); if ( aData.w > 0.5 ) { vec4 F = uFace[ int( aData.w + 0.5 ) - 1 ]; vG = ( vec2( dot( position.xz, F.xy ), position.y ) * uFaceS.x + F.zw ) * uFaceS.yz; }`).replace('#include <begin_vertex>', `vec3 transformed = placed;`);
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-        uniform mediump sampler2DArray tA, tN; varying vec2 vU; varying vec4 vC; varying vec3 vRest; varying float vMoved; flat varying vec4 vD; float gIn; const float SC[21] = float[21]( ${SCALE.map((v) => v.toFixed(3)).join(',')} );
+        uniform mediump sampler2DArray tA, tN, tH; uniform sampler2D tFace; varying vec2 vU, vG; varying vec4 vC; varying vec3 vRest; varying float vMoved; flat varying vec4 vD; float gIn, gSh = 1.0; const float SC[23] = float[23]( ${SCALE.map((v) => v.toFixed(4)).join(',')} ), DP[23] = float[23]( ${DEPTH.map((v) => v.toFixed(3)).join(',')} );
+        float lum( vec3 c ) { return dot( c, vec3( 0.3, 0.59, 0.11 ) ); }
         ${NOISE}${CUT}`)
-        .replace('#include <map_fragment>', `if ( cutaway( vFogW ) ) discard;
-          float lay = vD.x; int li = int( lay + 0.5 ); vec2 suv = vU * SC[li]; bool ins = mod( vD.y, 2.0 ) > 0.5, coated = vD.y > 1.5; vec4 ta = texture( tA, vec3( suv, lay ) ), tn = texture( tN, vec3( suv, lay ) );
-          diffuseColor.rgb = ta.rgb * vC.rgb;
-          float mac = fbm( vRest.xz * 0.21 + vRest.yy * vec2( 0.17, 0.11 ) ); diffuseColor.rgb *= 0.8 + 0.42 * mac;
-          if ( !ins && li != 11 && li != 5 ) { float st = vn( vec2( ( vRest.x + vRest.z ) * 1.7, vRest.y * 0.16 ) ) * vn( vec2( ( vRest.x - vRest.z ) * 0.5, vRest.y * 0.05 + 4.0 ) ); diffuseColor.rgb *= 1.0 - 0.55 * smoothstep( 0.32, 0.75, st ); diffuseColor.rgb *= mix( vec3( 0.62, 0.58, 0.54 ), vec3( 1.0 ), smoothstep( 0.1, 1.5 + mac, vRest.y ) ); }
+        .replace('#include <map_fragment>', `${cut ? 'if ( cutaway( vFogW ) ) discard;' : ''}
+          float lay = vD.x, dist = length( vViewPosition ); int li = int( lay + 0.5 ); bool ins = mod( vD.y, 2.0 ) > 0.5, coated = vD.y > 1.5; vec2 suv = vU * SC[li], gx = dFdx( suv ), gy = dFdy( suv );
+          vec3 fN = normalize( vNormal ), tT, tB; { vec3 q0 = dFdx( -vViewPosition ), q1 = dFdy( -vViewPosition ); vec2 d0 = dFdx( vU ), d1 = dFdy( vU ); vec3 c1 = cross( q1, fN ), c0 = cross( fN, q0 ); tT = c1 * d0.x + c0 * d1.x; tB = c1 * d0.y + c0 * d1.y; float dt = max( dot( tT, tT ), dot( tB, tB ) ), sc = dt == 0.0 ? 0.0 : inversesqrt( dt ); tT *= sc; tB *= sc; }
+          float near = 1.0 - smoothstep( 18.0, 60.0, dist ), pk = 1.0 - smoothstep( 14.0, 24.0, dist );
+          if ( DP[li] > 0.0 && pk > 0.0 && !coated ) { // relief: walk the view ray into the height map, then look back at the sun from where it lands
+            vec3 V = normalize( vViewPosition ); float vz = max( dot( V, fN ), 0.22 ); vec2 P = vec2( dot( V, tT ), dot( V, tB ) ) / vz * DP[li] * SC[li] * pk; float n = mix( 12.0, 4.0, smoothstep( 0.25, 0.9, vz ) * 0.7 + 0.3 * ( 1.0 - pk ) ), st = 1.0 / n, z = 1.0, h = textureGrad( tH, vec3( suv, lay ), gx, gy ).r, ph = h; vec2 uv = suv;
+            for ( int i = 0; i < 14; i++ ) { if ( h >= z ) break; z -= st; uv -= P * st; ph = h; h = textureGrad( tH, vec3( uv, lay ), gx, gy ).r; } if ( z < 1.0 ) { float a = h - z, b = z + st - ph; uv += P * st * clamp( a / max( a + b, 1e-4 ), 0.0, 1.0 ); } suv = uv;
+            vec3 S = ( viewMatrix * vec4( uSun, 0.0 ) ).xyz; float sz = dot( S, fN ); if ( sz > 0.02 && !ins ) { float h0 = textureGrad( tH, vec3( suv, lay ), gx, gy ).r + 0.04, oc = 0.0; vec2 Q = vec2( dot( S, tT ), dot( S, tB ) ) / max( sz, 0.12 ) * DP[li] * SC[li]; for ( int i = 1; i < 5; i++ ) { float t = float( i ) / 4.0 * ( 1.0 - h0 ); oc = max( oc, textureGrad( tH, vec3( suv + Q * t, lay ), gx, gy ).r - h0 - t ); } gSh = 1.0 - pk * smoothstep( 0.0, 0.22, oc ) * 0.85; } }
+          vec4 ta = textureGrad( tA, vec3( suv, lay ), gx, gy ); vec2 nm = textureGrad( tN, vec3( suv, lay ), gx, gy ).xy * 2.0 - 1.0;
+          if ( !ins && ( li == 4 || li == 5 || li == 11 || li == 14 ) ) { float k = smoothstep( 0.4, 0.6, vn( vU * 0.37 + 5.0 ) ); vec3 s2 = vec3( suv + vec2( 0.37, 0.61 ), lay ); ta = mix( ta, textureGrad( tA, s2, gx, gy ), k ); nm = mix( nm, textureGrad( tN, s2, gx, gy ).xy * 2.0 - 1.0, k ); } // a second, shifted copy hides the repeat
+          float cl = 1.0 - smoothstep( 2.5, 9.0, dist ); if ( cl > 0.0 && li != 21 && li != 15 ) { vec2 s5 = suv * 5.3 + 0.21; nm += ( textureGrad( tN, vec3( s5, lay ), gx * 5.3, gy * 5.3 ).xy * 2.0 - 1.0 ) * 0.45 * cl; ta.rgb *= mix( 1.0, clamp( lum( textureGrad( tA, vec3( s5, lay ), gx * 5.3, gy * 5.3 ).rgb ) / max( 0.02, lum( textureLod( tA, vec3( s5, lay ), 9.0 ).rgb ) ), 0.55, 1.6 ), 0.35 * cl ); } // grain that only shows up close
+          bool wall = !ins && li != 21, big = wall && vD.w > 0.5; float mac = fbm( vRest.xz * 0.21 + vRest.yy * vec2( 0.17, 0.11 ) ), hw = vRest.x * 0.93 + vRest.z * 1.07; vec2 wp = vec2( hw, vRest.y ); float rough = ta.a;
+          diffuseColor.rgb = li == 14 && wall ? vC.rgb * 0.8 * clamp( ta.rgb / vec3( 0.672, 0.631, 0.565 ), 0.4, 1.5 ) : ta.rgb * vC.rgb; diffuseColor.rgb *= 0.84 + 0.32 * mac;
+          vec2 fa = vD.w > 0.5 ? texture2D( tFace, vG ).rg : vec2( 1.0 );
+          if ( wall ) {
+            vec4 gr = texture( tA, vec3( wp * 0.13, 22.0 ) ), gs = texture( tA, vec3( wp * vec2( 0.31, 0.045 ), 22.0 ) ); float g1 = lum( gr.rgb ) / 0.3, g2 = lum( gs.rgb ) / 0.3; // real grime from a stained concrete scan, once as patches and once pulled down into runs
+            float run = smoothstep( 1.02, 0.55, g2 ) * smoothstep( 0.35, 0.7, vn( vec2( hw * 0.8, vRest.y * 0.09 ) ) ), low = 1.0 - smoothstep( 0.05, 1.3 + 0.9 * mac, vRest.y + 0.5 * ( g1 - 1.0 ) ), under = 1.0 - fa.g; float dirt = clamp( 0.5 * run + 0.55 * low + under * ( 0.55 + 0.6 * run ) + 0.32 * smoothstep( 0.95, 0.5, g1 ), 0.0, 0.92 ); if ( coated || li == 15 || li == 13 ) dirt *= 0.4; if ( li == 12 ) dirt *= 0.6;
+            if ( big && ( li == 14 || li == 3 ) ) { // render that has blown off and shows the brick behind
+              float c0 = vn( wp * 0.33 + 40.0 ) * 0.62 + vn( wp * 1.7 ) * 0.24 + vn( wp * 7.0 ) * 0.14 + 0.1 * low, th = li == 3 ? 0.86 : 0.775, ch = smoothstep( th, th + 0.012, c0 ), rim = smoothstep( th - 0.03, th, c0 ) * ( 1.0 - ch ); if ( ch > 0.0 ) { vec3 b = vec3( vU * SC[li == 3 ? 5 : 0], li == 3 ? 5.0 : 0.0 ); vec4 bk = texture( tA, b ); diffuseColor.rgb = mix( diffuseColor.rgb, bk.rgb * 0.8, ch ); nm = mix( nm, texture( tN, b ).xy * 2.0 - 1.0, ch ); rough = mix( rough, 0.95, ch ); } diffuseColor.rgb *= 1.0 - 0.28 * rim; if ( near > 0.0 ) { vec2 ge = vec2( dFdx( c0 ), dFdy( c0 ) ); nm -= near * rim * normalize( vec2( ge.x, ge.y ) + 1e-6 ) * 0.5; } }
+            if ( big && ( li == 4 || li == 3 || li == 14 || li == 12 ) && near > 0.0 ) { float v = vn( wp * 0.9 + 1.7 * vn( wp * 0.7 + 3.0 ) + 0.3 * vn( wp * 6.0 ) + 0.09 * vn( wp * 23.0 ) ), w = fwidth( v ) + 0.004, ck = smoothstep( w, 0.0, abs( v - 0.5 ) ) * smoothstep( 0.7, 0.8, vn( wp * 0.21 + 70.0 ) ) * near; diffuseColor.rgb *= 1.0 - 0.5 * ck; } // hairline cracks
+            if ( li < 3 ) { float ef = smoothstep( 0.6, 0.85, vn( wp * vec2( 0.5, 0.35 ) + 20.0 ) ) * smoothstep( 0.9, 1.25, g1 ); diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.5, 0.47, 0.43 ), 0.22 * ef ); diffuseColor.rgb *= 0.86 + 0.28 * vn( wp * vec2( 1.1, 2.3 ) ); } // salt bloom on brick
+            diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.36, 0.33, 0.29 ), dirt ); rough = mix( rough, 0.93, dirt * 0.6 );
+            if ( li == 15 || li == 13 || li == 4 ) { float ru = ( li == 15 && vC.r + vC.g + vC.b > 1.6 ? 0.4 : 1.0 ) * smoothstep( 0.62, 0.86, fbm( vRest.xz * 1.9 + vRest.yy * vec2( 0.7, 1.3 ) ) ) * ( li == 4 ? 0.3 : 0.6 ); diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * 0.42 + vec3( 0.06, 0.026, 0.01 ), ru ); rough = mix( rough, 0.9, ru ); } }
           float dusty = vMoved * ( 0.25 + 0.5 * mac ); diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.36, 0.335, 0.3 ), dusty * ( li == 5 ? 0.25 : 0.62 ) );`)
-        .replace('#include <roughnessmap_fragment>', `float roughnessFactor = clamp( coated ? 0.34 + 0.12 * mac : tn.b, 0.05, 1.0 ); roughnessFactor = mix( roughnessFactor, 0.95, dusty );`)
+        .replace('#include <roughnessmap_fragment>', `float roughnessFactor = clamp( coated ? 0.3 + 0.16 * mac + 0.2 * ( rough - 0.6 ) : rough, 0.05, 1.0 ); roughnessFactor = mix( roughnessFactor, 0.95, dusty );`)
         .replace('#include <metalnessmap_fragment>', `float metalnessFactor = coated ? 0.65 * ( 1.0 - dusty ) : li == 13 ? 0.35 * ( 1.0 - dusty ) : 0.0;`)
-        .replace('#include <normal_fragment_maps>', `if ( !coated ) { vec3 q0 = dFdx( -vViewPosition ), q1 = dFdy( -vViewPosition ); vec2 d0 = dFdx( vU ), d1 = dFdy( vU ); vec3 c1 = cross( q1, normal ), c0 = cross( normal, q0 ); vec3 tT = c1 * d0.x + c0 * d1.x, tB = c1 * d0.y + c0 * d1.y; float dt = max( dot( tT, tT ), dot( tB, tB ) ); float sc = dt == 0.0 ? 0.0 : inversesqrt( dt ); vec2 nm = tn.xy * 2.0 - 1.0; nm *= li == 5 ? 1.7 : 1.15; normal = normalize( tT * sc * nm.x + tB * sc * nm.y + normal * sqrt( max( 0.05, 1.0 - dot( nm, nm ) ) ) ); }`)
-        .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance += vC.rgb * vD.z / 32.0 * ( 1.0 - vMoved );`)
-        .replace('#include <aomap_fragment>', `gIn = ins ? mix( 0.3, 0.85, vMoved ) : 1.0; gIn *= vC.a; reflectedLight.indirectDiffuse *= gIn; reflectedLight.indirectSpecular *= gIn * ( ins ? 0.55 : 1.0 );`);
+        .replace('#include <normal_fragment_maps>', `{ nm *= coated ? 0.1 : li == 15 ? 0.18 : li == 14 ? 0.55 : li == 5 ? 1.5 : 1.25; normal = normalize( tT * nm.x + tB * nm.y + normal * sqrt( max( 0.05, 1.0 - dot( nm, nm ) ) ) ); }`)
+        .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance += vC.rgb * vD.z / 32.0 * ( 1.0 - vMoved ) * ( ins ? 1.0 : 0.12 + 3.0 * uNight ); if ( li == 21 ) totalEmissiveRadiance += ta.rgb * ta.rgb * uNight * 2.4 * ( 1.0 - vMoved );`)
+        .replace('#include <aomap_fragment>', `gIn = ins ? mix( 0.3, 0.85, vMoved ) : mix( fa.r, 1.0, vMoved * 0.6 ); gIn *= vC.a; reflectedLight.directDiffuse *= mix( 1.0, fa.r, 0.45 * ( 1.0 - vMoved ) ) * gSh; reflectedLight.directSpecular *= gSh; reflectedLight.indirectDiffuse *= gIn; reflectedLight.indirectSpecular *= gIn * ( ins ? 0.55 : 1.0 );`);
     });
+    this.mat = wall(false); this.matCut = wall(true);
     const d = (this.depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide })); d.onBeforeCompile = (s) => { xfv(s); s.vertexShader = s.vertexShader.replace('#include <begin_vertex>', `vec3 transformed = position, nn = vec3( 0.0, 1.0, 0.0 ); place( transformed, nn );`); }; d.customProgramCacheKey = () => 'bldDepth';
     const g = (this.gmat = new THREE.MeshStandardMaterial({ roughness: 0.04, metalness: 0, transparent: true, premultipliedAlpha: true, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 1 }));
     this.e.setup(g, 'glass', (s) => {
       xfv(s);
-      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 aData, aCol; varying vec4 vC; flat varying vec4 vD; varying vec3 vRest;`).replace('#include <beginnormal_vertex>', `vec3 objectNormal = normal, placed = position; place( placed, objectNormal ); vD = aData; vC = aCol; vRest = position;`).replace('#include <begin_vertex>', `vec3 transformed = placed;`);
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec4 vC; flat varying vec4 vD; varying vec3 vRest; varying float vMoved;\n${NOISE}${CUT}`)
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 aData, aCol; varying vec4 vC; flat varying vec4 vD; flat varying float vId; varying vec3 vRest;`).replace('#include <beginnormal_vertex>', `vec3 objectNormal = normal, placed = position; place( placed, objectNormal ); vD = aData; vC = aCol; vRest = position; vId = aId;`).replace('#include <begin_vertex>', `vec3 transformed = placed;`);
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec4 vC; flat varying vec4 vD; flat varying float vId; varying vec3 vRest; varying float vMoved;\n${NOISE}${CUT}`)
         .replace('#include <map_fragment>', `if ( cutaway( vFogW ) ) discard; diffuseColor.rgb = vC.rgb * 0.05;`)
-        .replace('#include <normal_fragment_maps>', `normal = normalize( normal + 0.012 * ( vec3( vn( vRest.xy * 0.9 + vRest.z ), vn( vRest.yz * 0.9 + vRest.x ), vn( vRest.zx * 0.9 + vRest.y ) ) - 0.5 ) );`)
-        .replace('#include <opaque_fragment>', `float fr = 0.05 + 0.95 * pow( 1.0 - abs( dot( normal, normalize( vViewPosition ) ) ), 5.0 ); float up = vD.y; float tintA = mix( 0.12, 0.62, up ) ; vec3 refl = ( reflectedLight.indirectSpecular + reflectedLight.directSpecular ) * mix( 1.6, 5.2, up );
-          float grime = smoothstep( 0.45, 0.8, fbm( vRest.xy * 1.3 + vRest.zz ) ) * 0.06; vec3 lit = vD.z > 0.5 && vMoved < 0.5 ? vec3( 1.0, 0.62, 0.28 ) * 0.5 : vec3( 0.0 );
+        .replace('#include <normal_fragment_maps>', `normal = normalize( normal + 0.022 * ( vec3( h21( vec2( vId, 1.7 ) ), h21( vec2( vId, 5.1 ) ), h21( vec2( vId, 9.3 ) ) ) - 0.5 ) + 0.014 * ( vec3( vn( vRest.xy * 0.9 + vRest.z ), vn( vRest.yz * 0.9 + vRest.x ), vn( vRest.zx * 0.9 + vRest.y ) ) - 0.5 ) );`)
+        .replace('#include <opaque_fragment>', `float fr = 0.05 + 0.95 * pow( 1.0 - abs( dot( normal, normalize( vViewPosition ) ) ), 5.0 ); float up = vD.y; float tintA = mix( 0.12, 0.62, up ) ; vec3 refl = reflectedLight.indirectSpecular * mix( 1.6, 5.2, up );
+          { // the other side of the street in the glass: a row of fronts with windows, lit by the same sun, and the road below
+            vec3 wn = inverseTransformDirection( normal, viewMatrix ), rd = reflect( normalize( vFogW - cameraPosition ), wn ); float hl = max( length( rd.xz ), 0.05 ), ax = abs( wn.x ) > abs( wn.z ) ? 1.0 : 0.0, D = 26.0; vec2 pl = ax > 0.5 ? vec2( vFogW.z + rd.z / max( abs( rd.x ), 0.08 ) * D, vFogW.y + rd.y / max( abs( rd.x ), 0.08 ) * D ) : vec2( vFogW.x + rd.x / max( abs( rd.z ), 0.08 ) * D, vFogW.y + rd.y / max( abs( rd.z ), 0.08 ) * D );
+            float ce = floor( pl.x / 17.0 ), q1 = h21( vec2( ce, 3.0 + ax ) ), q2 = h21( vec2( ce, 9.0 + ax ) ), top = q1 < 0.22 ? 0.0 : 6.0 + 17.0 * q2, blur = clamp( fwidth( pl.y ) * 2.0, 0.05, 2.0 ), hit = smoothstep( top + blur, top - blur, pl.y ) * smoothstep( 0.0, 0.6, 8.5 - abs( fract( pl.x / 17.0 ) - 0.5 ) * 17.0 ); vec3 fc = q1 < 0.5 ? vec3( 0.3, 0.17, 0.12 ) : q1 < 0.75 ? vec3( 0.42, 0.39, 0.34 ) : vec3( 0.3, 0.3, 0.3 ); vec2 wf = abs( fract( pl / vec2( 2.4, 3.3 ) ) - 0.5 ); float ww = smoothstep( 0.3 + blur * 0.2, 0.26, wf.x ) * smoothstep( 0.32 + blur * 0.2, 0.28, wf.y ); fc = mix( fc, vec3( 0.05, 0.06, 0.07 ), ww * 0.85 * smoothstep( 1.2, 0.2, blur ) );
+            vec3 fw = -( ax > 0.5 ? vec3( sign( rd.x ), 0, 0 ) : vec3( 0, 0, sign( rd.z ) ) ); vec3 fl = fc * ( uSunCol * 1.5 * max( dot( fw, uSun ), 0.0 ) + uAmb * 0.75 ) + uNight * ww * step( 0.6, h21( floor( pl / vec2( 2.4, 3.3 ) ) ) ) * vec3( 0.9, 0.55, 0.26 ); vec3 rdc = vec3( 0.09, 0.09, 0.095 ) * ( uSunCol * uSun.y * 1.2 + uAmb * 0.7 ); fl = mix( rdc, fl, smoothstep( -0.4, 0.2, pl.y ) ); float gone = max( hit, smoothstep( 0.2, -0.4, pl.y ) ) * ( 1.0 - vMoved ); float k = ( 0.045 + 0.955 * pow( 1.0 - abs( dot( normal, normalize( vViewPosition ) ) ), 5.0 ) ) * mix( 1.6, 5.2, up ); refl = mix( refl, fl * k, gone * 0.9 ); }
+          refl += reflectedLight.directSpecular * mix( 1.6, 5.2, up );
+          float grime = smoothstep( 0.45, 0.8, fbm( vRest.xy * 1.3 + vRest.zz ) ) * 0.06; float hr = h21( vec2( vId, 3.7 ) ); vec3 lit = ( vD.z > 0.5 || hr < 0.34 * uNight ) && vMoved < 0.5 ? mix( vec3( 1.0, 0.62, 0.28 ), vec3( 0.85, 0.9, 1.0 ), step( 0.8, fract( hr * 37.0 ) ) ) * ( 0.25 + 2.2 * uNight ) * ( 0.55 + 0.9 * fract( hr * 91.0 ) ) * ( 0.75 + 0.35 * vn( vRest.xy * 1.6 + vRest.z ) ) : vec3( 0.0 );
           outgoingLight = refl + ( vC.rgb * 0.05 * tintA + grime * 0.25 ) + lit * 0.28; gl_FragColor = vec4( outgoingLight, clamp( tintA + fr * 0.6 + grime, 0.0, 0.96 ) );`)
         .replace('#include <premultiplied_alpha_fragment>', '');
     });
@@ -177,7 +207,13 @@ export class Buildings {
     this.last = now;
   }
   wake(b) { const m = this.opaque[b]; if (m && !m.woke) { m.woke = 1; m.geometry.boundingSphere.radius += 45; if (this.glass[b]) this.glass[b].geometry.boundingSphere.radius += 45; } }
+  /** Give the hole-cutting material to the few buildings near the line from the camera to the car. */
+  pick() {
+    const a = this.e.camera.position, c = shared.uCar.value, on = shared.uCut.value > 0.01, B = this.city.buildings, first = (this.fr = (this.fr || 0) + 1) < 4;
+    for (let i = 0; i < B.length; i++) { const m = this.opaque[i], b = B[i]; if (!m) continue; let hit = first && i === 0; if (on && !hit) { const g = m.woke ? 14 : 3; let t0 = 0, t1 = 1; for (const [p, q, lo, hi] of [[a.x, c.x, b.x - b.W / 2 - g, b.x + b.W / 2 + g], [a.z, c.z, b.z - b.D / 2 - g, b.z + b.D / 2 + g], [a.y, c.y, -5, b.H + 12]]) { const d = q - p; if (Math.abs(d) < 1e-5) { if (p < lo || p > hi) t1 = -1; continue; } const u = (lo - p) / d, v = (hi - p) / d; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); } hit = t0 <= t1; } const w = hit ? this.matCut : this.mat; if (m.material !== w) m.material = w; }
+  }
   upload(alpha) {
+    this.pick();
     this.uni.uAlpha.value = alpha; const R = this.e.renderer, gl = R.getContext(); let any = false; for (let y = 0; y < this.H; y++) if (this.dirty[y]) { any = true; break; } if (!any) return;
     const t = R.properties.get(this.tex).__webglTexture; R.state.activeTexture(gl.TEXTURE0); R.state.bindTexture(gl.TEXTURE_2D, t); const px = (k, v) => R.state.pixelStorei ? R.state.pixelStorei(k, v) : gl.pixelStorei(k, v); px(gl.UNPACK_FLIP_Y_WEBGL, false); px(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); px(gl.UNPACK_ALIGNMENT, 4); px(gl.UNPACK_ROW_LENGTH, 0); px(gl.UNPACK_SKIP_ROWS, 0); px(gl.UNPACK_SKIP_PIXELS, 0);
     for (let y = 0; y < this.H; y++) if (this.dirty[y]) { let e = y; while (e < this.H && this.dirty[e]) this.dirty[e++] = 0; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, this.W, e - y, gl.RGBA, gl.FLOAT, this.data, y * this.W * 4); y = e; }

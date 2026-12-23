@@ -1,14 +1,49 @@
+// Material library: 23 layers of 2048 px photo scans. Pictures travel as small WebP files and are packed on the graphics card
+// into BC3 / BC5 blocks while loading, so four times the pixels take about as much video memory as the old 1K set.
 import * as THREE from 'three';
-import { image } from './engine.js';
-const A = import.meta.glob('../assets/mat/*.a.webp', { eager: true, query: '?url', import: 'default' }), N = import.meta.glob('../assets/mat/*.n.webp', { eager: true, query: '?url', import: 'default' });
-export const LAYERS = 21;
-// repeats per metre for each layer
-export const SCALE = [0.62, 0.5, 0.55, 0.28, 0.3, 0.55, 0.3, 0.45, 0.6, 0.42, 0.4, 0.45, 0.42, 0.42, 0.3, 0.35, 0.3, 0.27, 0.3, 0.33, 0.22];
+import { image } from './engine.js'; import { signSheet } from './dress.js';
+const A = import.meta.glob('../assets/mat/*.a.webp', { eager: true, query: '?url', import: 'default' }), M = import.meta.glob('../assets/mat/*.m.webp', { eager: true, query: '?url', import: 'default' });
+export const LAYERS = 23, SIGN = 21, GRIME = 22;
+// repeats per metre: every scan is shown at its real size
+export const SCALE = [0.3333, 0.6667, 0.5, 0.369, 0.5, 0.5, 0.5, 0.588, 1.0, 0.3333, 0.5, 0.5, 0.5, 0.5, 0.3333, 0.5, 0.5, 0.5556, 0.5, 0.4, 0.3333, 1, 0.3333];
+// how deep the relief of each scan goes, in metres (0: flat, no parallax)
+export const DEPTH = [0.02, 0.016, 0.03, 0, 0.007, 0.05, 0, 0, 0, 0, 0, 0.012, 0.006, 0.024, 0.004, 0, 0, 0.012, 0.03, 0.012, 0.012, 0, 0];
+
+const VS = '#version 300 es\nvoid main(){ vec2 p = vec2( ( gl_VertexID << 1 ) & 2, gl_VertexID & 2 ); gl_Position = vec4( p * 2.0 - 1.0, 0.0, 1.0 ); }', HD = '#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n';
+const JOIN = HD + `uniform sampler2D a, m; uniform float S, K; uniform int part; out vec4 o; float q( vec2 t, vec2 c ) { return texture( m, ( c * K + clamp( t, 0.5, K - 0.5 ) ) / ( 2.0 * K ) ).r; }
+void main(){ vec2 uv = gl_FragCoord.xy / S, t = uv * K; o = part == 0 ? vec4( texture( a, uv ).rgb, q( t, vec2( 0, 1 ) ) ) : vec4( q( t, vec2( 0, 0 ) ), q( t, vec2( 1, 0 ) ), q( t, vec2( 1, 1 ) ), 1.0 ); }`;
+const COPY = HD + 'uniform sampler2D s; uniform int part, lod; out vec4 o; void main(){ vec4 c = texelFetch( s, ivec2( gl_FragCoord.xy ), lod ); o = part == 0 ? vec4( mix( c.rgb / 12.92, pow( ( c.rgb + 0.055 ) / 1.055, vec3( 2.4 ) ), step( 0.04045, c.rgb ) ), c.a ) : part == 1 ? c : c.bbbb; }';
+const PACK = HD + `uniform sampler2D s; uniform int part, lod, size; out highp uvec4 o; vec4 px[16];
+uvec2 bc4( int k ) { float lo = 1.0, hi = 0.0; for ( int i = 0; i < 16; i++ ) { lo = min( lo, px[i][k] ); hi = max( hi, px[i][k] ); } uint a = uint( hi * 255.0 + 0.5 ), b = uint( lo * 255.0 + 0.5 ); if ( a == b ) return uvec2( a | b << 8, 0u );
+  uvec2 r = uvec2( a | b << 8, 0u ); for ( int i = 0; i < 16; i++ ) { int t = int( ( px[i][k] - lo ) / ( hi - lo ) * 7.0 + 0.5 ); uint c = t == 7 ? 0u : t == 0 ? 1u : uint( 8 - t ); int p = 16 + i * 3; if ( p < 32 ) { r.x |= c << p; if ( p > 29 ) r.y |= c >> ( 32 - p ); } else r.y |= c << ( p - 32 ); } return r; }
+uint q565( vec3 c ) { uvec3 v = uvec3( clamp( c, 0.0, 1.0 ) * vec3( 31.0, 63.0, 31.0 ) + 0.5 ); return v.r << 11 | v.g << 5 | v.b; } vec3 u565( uint v ) { return vec3( float( v >> 11 ), float( v >> 5 & 63u ), float( v & 31u ) ) / vec3( 31.0, 63.0, 31.0 ); }
+uvec2 bc1() { vec3 m = vec3( 0.0 ); for ( int i = 0; i < 16; i++ ) m += px[i].rgb / 16.0; vec3 d0 = vec3( 0.0 ), d1 = vec3( 0.0 ); for ( int i = 0; i < 16; i++ ) { vec3 d = px[i].rgb - m; d0 += d * d; d1 += vec3( d.x * d.y, d.x * d.z, d.y * d.z ); }
+  vec3 ax = vec3( 0.58 ); for ( int i = 0; i < 5; i++ ) { ax = vec3( dot( ax, vec3( d0.x, d1.x, d1.y ) ), dot( ax, vec3( d1.x, d0.y, d1.z ) ), dot( ax, vec3( d1.y, d1.z, d0.z ) ) ); float l = length( ax ); ax = l > 1e-9 ? ax / l : vec3( 0.58 ); }
+  float lo = 9.0, hi = -9.0; for ( int i = 0; i < 16; i++ ) { float t = dot( px[i].rgb - m, ax ); lo = min( lo, t ); hi = max( hi, t ); } float ins = ( hi - lo ) / 18.0; uint a = q565( m + ax * ( hi - ins ) ), b = q565( m + ax * ( lo + ins ) ); if ( a < b ) { uint t = a; a = b; b = t; } uint ix = 0u; if ( a != b ) { vec3 A = u565( a ), D = u565( b ) - A; float dd = dot( D, D ); for ( int i = 0; i < 16; i++ ) { int t = int( clamp( dot( px[i].rgb - A, D ) / dd, 0.0, 1.0 ) * 3.0 + 0.5 ); ix |= ( t == 0 ? 0u : t == 3 ? 1u : uint( t + 1 ) ) << ( i * 2 ); } } return uvec2( a | b << 16, ix ); }
+void main(){ ivec2 b = ivec2( gl_FragCoord.xy ) * 4; for ( int i = 0; i < 16; i++ ) px[i] = texelFetch( s, min( b + ivec2( i & 3, i >> 2 ), ivec2( size - 1 ) ), lod ); o = part == 0 ? uvec4( bc4( 3 ), bc1() ) : uvec4( bc4( 0 ), bc4( 1 ) ); }`;
+
 export async function loadArrays(renderer, onStep) {
-  const S = 1024, load = async (map, srgb) => {
-    const keys = Object.keys(map).sort(), d = new Uint8Array(S * S * 4 * keys.length), cv = new OffscreenCanvas(S, S), cx = cv.getContext('2d', { willReadFrequently: true });
-    const ims = await Promise.all(keys.map((k) => image(map[k]))); ims.forEach((im, i) => { cx.drawImage(im, 0, 0); d.set(cx.getImageData(0, 0, S, S).data, i * S * S * 4); im.close(); }); onStep && onStep();
-    const t = new THREE.DataArrayTexture(d, S, S, keys.length); t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); t.needsUpdate = true; return t;
+  const gl = renderer.getContext(), E = (n) => gl.getExtension(n), s3 = E('WEBGL_compressed_texture_s3tc_srgb'), rg = E('EXT_texture_compression_rgtc'), an = E('EXT_texture_filter_anisotropic'), S = 2048, LV = 12, bc = !!(s3 && rg), H = 1024, AR = gl.TEXTURE_2D_ARRAY, T2 = gl.TEXTURE_2D, FB = gl.FRAMEBUFFER;
+  const prog = (fs) => { const p = gl.createProgram(); for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw new Error('matlib: ' + gl.getShaderInfoLog(h)); gl.attachShader(p, h); } gl.linkProgram(p); const u = {}; for (const k of ['a', 'm', 's', 'S', 'K', 'part', 'lod', 'size']) u[k] = gl.getUniformLocation(p, k); return { p, u }; };
+  const join = prog(JOIN), copy = prog(COPY), pack = bc && prog(PACK), vao = gl.createVertexArray(), fb = gl.createFramebuffer(), par = (t, min, mag, wrap) => { gl.texParameteri(t, gl.TEXTURE_MIN_FILTER, min); gl.texParameteri(t, gl.TEXTURE_MAG_FILTER, mag); gl.texParameteri(t, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(t, gl.TEXTURE_WRAP_T, wrap); };
+  const array = (fmt, size, lv, a) => { const t = gl.createTexture(); gl.bindTexture(AR, t); gl.texStorage3D(AR, lv, fmt, size, size, LAYERS); par(AR, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT); if (an && a) gl.texParameterf(AR, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(a, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT))); return t; };
+  renderer.resetState(); gl.activeTexture(gl.TEXTURE0);
+  const FA = bc ? s3.COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : gl.SRGB8_ALPHA8, FN = bc ? rg.COMPRESSED_RED_GREEN_RGTC2_EXT : gl.RGBA8, a = array(FA, bc ? S : H, bc ? LV : 11, 12), n = array(FN, bc ? S : H, bc ? LV : 11, 8), h = array(gl.R8, H, 11, 0);
+  const tmp = [0, 1].map(() => { const t = gl.createTexture(); gl.bindTexture(T2, t); gl.texStorage2D(T2, LV, gl.RGBA8, S, S); par(T2, gl.NEAREST_MIPMAP_NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE); return t; }), blocks = bc && gl.createTexture(), buf = bc && gl.createBuffer(); if (bc) { gl.bindTexture(T2, blocks); gl.texStorage2D(T2, 1, gl.RGBA32UI, S / 4, S / 4); par(T2, gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf); gl.bufferData(gl.PIXEL_PACK_BUFFER, S * S, gl.STREAM_COPY); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
+  const draw = (w) => { gl.viewport(0, 0, w, w); gl.drawArrays(gl.TRIANGLES, 0, 3); }, up = (im) => { const t = gl.createTexture(); gl.bindTexture(T2, t); gl.texImage2D(T2, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, im); par(T2, gl.LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE); return t; }, unit = (k, t) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(T2, t); };
+  const layer = (l, ia, im, K) => {
+    renderer.resetState(); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST); gl.colorMask(true, true, true, true); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.activeTexture(gl.TEXTURE0);
+    const ta = up(ia), tm = up(im); gl.bindVertexArray(vao); gl.bindFramebuffer(FB, fb); gl.useProgram(join.p); gl.uniform1i(join.u.a, 0); gl.uniform1i(join.u.m, 1); gl.uniform1f(join.u.S, S); gl.uniform1f(join.u.K, K);
+    for (const k of [0, 1]) { unit(0, ta); unit(1, tm); gl.framebufferTexture2D(FB, gl.COLOR_ATTACHMENT0, T2, tmp[k], 0); gl.uniform1i(join.u.part, k); draw(S); unit(0, tmp[k]); gl.generateMipmap(T2); }
+    gl.useProgram(copy.p); gl.uniform1i(copy.u.s, 0); gl.uniform1i(copy.u.lod, 1); for (const [t, src, part] of bc ? [[h, 1, 2]] : [[h, 1, 2], [a, 0, 0], [n, 1, 1]]) { unit(0, tmp[src]); gl.framebufferTextureLayer(FB, gl.COLOR_ATTACHMENT0, t, 0, l); gl.uniform1i(copy.u.part, part); draw(H); }
+    if (bc) { gl.useProgram(pack.p); gl.uniform1i(pack.u.s, 0); gl.framebufferTexture2D(FB, gl.COLOR_ATTACHMENT0, T2, blocks, 0);
+      for (const k of [0, 1]) { unit(0, tmp[k]); gl.uniform1i(pack.u.part, k); for (let v = 0; v < LV; v++) { const s = S >> v, w = Math.max(1, s >> 2); gl.uniform1i(pack.u.lod, v); gl.uniform1i(pack.u.size, s); draw(w); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf); gl.readPixels(0, 0, w, w, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buf); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(AR, k ? n : a); gl.compressedTexSubImage3D(AR, v, 0, 0, l, s, s, 1, k ? FN : FA, w * w * 16, 0); gl.bindTexture(AR, null); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.activeTexture(gl.TEXTURE0); } } }
+    gl.deleteTexture(ta); gl.deleteTexture(tm); gl.bindFramebuffer(FB, null); renderer.resetState();
   };
-  const [a, n] = await Promise.all([load(A, true), load(N, false)]); renderer.initTexture(a); renderer.initTexture(n); a.source.data.data = a.image.data; return { a, n };
+  const keys = Object.keys(A).sort(), jobs = keys.slice(); let done = 0;
+  await Promise.all([0, 1, 2, 3, 4, 5].map(async () => { while (jobs.length) { const k = jobs.shift(), [ia, im] = await Promise.all([image(A[k]), image(M[k.replace('.a.', '.m.')])]); layer(+k.match(/(\d\d)_/)[1], ia, im, im.width / 2); ia.close(); im.close(); onStep && onStep(++done / keys.length); } }));
+  { const cv = new OffscreenCanvas(S, S), cx = cv.getContext('2d'), sg = signSheet(S); cx.putImageData(new ImageData(new Uint8ClampedArray(sg.buffer, sg.byteOffset, S * S * 4), S, S), 0, 0); const f = new OffscreenCanvas(4, 4), fx = f.getContext('2d'); fx.fillStyle = 'rgb(128,128,128)'; fx.fillRect(0, 0, 4, 4); layer(SIGN, cv, f, 2); }
+  gl.activeTexture(gl.TEXTURE0); for (const t of bc ? [h] : [h, a, n]) { gl.bindTexture(AR, t); gl.generateMipmap(AR); } gl.bindTexture(AR, null);
+  for (const t of [...tmp, blocks]) if (t) gl.deleteTexture(t); if (buf) gl.deleteBuffer(buf); gl.deleteFramebuffer(fb); gl.deleteVertexArray(vao); for (const p of [join, copy, pack]) if (p) gl.deleteProgram(p.p); renderer.resetState();
+  const wrap = (t, srgb) => { const x = new THREE.DataArrayTexture(null, 1, 1, LAYERS); x.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; renderer.properties.get(x).__webglTexture = t; return x; }; return { a: wrap(a, true), n: wrap(n), h: wrap(h), bc };
 }

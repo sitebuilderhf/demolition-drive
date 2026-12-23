@@ -1,4 +1,4 @@
-import { K, MAP, WATER_Y, KTOUGH } from '../shared/defs.js';
+import { K, MAP, WATER_Y, KTOUGH, HANDLING } from '../shared/defs.js';
 import { clamp, lerp } from '../shared/util.js';
 
 const L_STATIC = 0, L_DEBRIS = 1, L_CAR = 2, L_PART = 3;
@@ -63,8 +63,10 @@ export class Car {
 
     this.steer = 0; this.air = 0; this.nitro = 1; this.drift = false; this.p = [0, 0, 0]; this.q = [0, 0, 0, 1]; this.speed = 0; this.dents = 0; this.wet = 0; this.stuck = 0;
     this.zone = { hood: 1, doorL: 1, doorR: 1 }; this.parts = [null, null, null]; this.airMax = 0; this.boosting = false;
-    this.state = new Float32Array(48); this.refresh();
+    this.state = new Float32Array(48); this.profile('vette'); this.refresh();
   }
+  /** Each car in the garage pulls, grips and rams differently. */
+  profile(id) { const H = (this.H = HANDLING[id] || HANDLING.vette); this.ctl.GetEngine().mMaxTorque = H.torque; this.ws.forEach((w, i) => this.lat(w, (i < 2 ? 1 : this.drift ? 0.5 : 1.16) * H.grip)); }
   lat(w, k) { w.mLateralFriction.Clear(); for (const p of [[0, 0], [3.5, 2.1 * k], [9, 1.95 * k], [22, 1.5 * k], [90, 1.15 * k]]) w.mLateralFriction.AddPoint(p[0], p[1]); }
   refresh() {
     const F = this.J.HEAPF32, s = this.sim, r = this.rec; s.bi.GetPositionAndRotation(r.id, s.r1, s.q1);
@@ -78,7 +80,7 @@ export class Car {
 
   pre(h, inp) {
     const s = this.sim, J = this.J, r = this.rec; this.refresh();
-    const grounded = this.wheels.filter((w) => w.HasContact()).length; this.grounded = grounded; if (grounded) this.air = 0; else this.air += h;
+    const grounded = this.wheels.filter((w) => w.HasContact()).length; this.grounded = grounded; if (grounded) { this.air = 0; this.off = [this.p[0], this.p[2], this.p[1]]; } else if (this.speed > 2.5) this.air += h;
     // --- driver ---
     let thr = inp.throttle || 0, brk = inp.brake || 0, fwd = thr, br = 0;
     if (brk > 0) { if (this.vf > 1.2) br = brk; else fwd = -brk * 0.75; }
@@ -88,14 +90,15 @@ export class Car {
     const maxS = clamp((44 / Math.max(spd * spd, 1) + 0.075) / 0.62, 0, 1); let tgt = (inp.steer || 0) * maxS; // + = right
     tgt = clamp(tgt - clamp(slip, -0.7, 0.7) * (inp.hand ? 0.35 : 0.85), -1, 1); // caster: front wheels follow the slide
     const rate = (Math.abs(tgt) < Math.abs(this.steer) ? 9 : 5.2) * h; this.steer += clamp(tgt - this.steer, -rate, rate);
-    const slide = !!inp.hand; if (slide !== this.drift) { this.drift = slide; this.lat(this.ws[2], slide ? 0.5 : 1.16); this.lat(this.ws[3], slide ? 0.5 : 1.16); }
+    const slide = !!inp.hand; if (slide !== this.drift) { this.drift = slide; for (const i of [2, 3]) this.lat(this.ws[i], (slide ? 0.5 : 1.16) * this.H.grip); }
     if (br > 0 && spd > 6) { let lock = 0; for (const w of this.wheels) if (w.HasContact() && Math.abs(w.GetAngularVelocity()) * R < spd * 0.82) lock++; this.abs = clamp((this.abs ?? 1) + (lock ? -5 * lock : 20) * h, 0.5, 1); br *= this.abs; } else this.abs = 1;
     this.ctl.SetDriverInput(fwd, this.steer, br, hb);
     // --- body forces ---
     let fx = 0, fy = 0, fz = 0; const add = (a, k) => { fx += a[0] * k; fy += a[1] * k; fz += a[2] * k; };
     const v2 = this.speed * this.speed; if (this.speed > 1) { const k = 0.42 * this.speed; fx -= r.vx * k; fy -= r.vy * k * 0.3; fz -= r.vz * k; }
     if (grounded) add(this.u, -2.4 * Math.min(v2, 5000));
-    this.boosting = !!inp.nitro && this.nitro > 0.01; if (this.boosting) { this.nitro = Math.max(0, this.nitro - h * 0.2); add(this.f, MASS * (grounded ? 17 : 13)); if (!grounded) fy += MASS * 2.2; } else this.nitro = Math.min(1, this.nitro + h * (inp.nitro ? 0 : 0.11));
+    if (this.punch > 0) { this.punch -= h; if (inp.throttle > 0 && this.vf < 42) add(this.f, MASS * 19 * inp.throttle); } // foot down inside a building: the car keeps shoving
+    this.boosting = !!inp.nitro && this.nitro > 0.01; if (this.boosting) { this.nitro = Math.max(0, this.nitro - h * 0.2 / this.H.tank); add(this.f, MASS * (grounded ? 17 : 13) * this.H.nitro); if (!grounded) fy += MASS * 2.2; } else this.nitro = Math.min(1, this.nitro + h * (inp.nitro ? 0 : 0.11));
     s.v1.Set(fx, fy, fz); this.body.AddForce(s.v1);
     // --- yaw stability on the ground, full control in the air ---
     let wx = r.wx, wy = r.wy, wz = r.wz; const lw = (a) => wx * a[0] + wy * a[1] + wz * a[2]; let ch = false; const kick = (a, k) => { wx += a[0] * k; wy += a[1] * k; wz += a[2] * k; ch = true; };
@@ -103,10 +106,11 @@ export class Car {
       const yaw = lw(this.u), want = -(inp.steer || 0) * clamp(24 / Math.max(spd, 12), 0, 1.35) * (slide ? 1.5 : 1);
       kick(this.u, clamp((want - yaw) * (slide ? 1.6 : 2.6) * h, -0.09, 0.09)); if (slide ? Math.abs(slip) > 0.55 : Math.abs(slip) > 0.09) kick(this.u, slide ? (slip - Math.sign(slip) * 0.5) * 9 * h : (slip - Math.sign(slip) * 0.09) * 9 * h);
     }
-    if (grounded < 3 && this.air < 0.5 && this.u[1] > -0.3) { // keep the wheels under the car over kerbs, wrecks and rubble
-      const g = 26 * h, dmp = Math.exp(-h * 3.2), y = lw(this.u); let rx = wx - this.u[0] * y, ry = wy - this.u[1] * y, rz = wz - this.u[2] * y; wx = this.u[0] * y + rx * dmp - this.u[2] * g; wy = this.u[1] * y + ry * dmp; wz = this.u[2] * y + rz * dmp + this.u[0] * g; ch = true;
+    const ram = this.punch > 0; // it has just gone through a wall
+    if (grounded < 3 && (ram || this.air < 0.5) && this.u[1] > (ram ? -0.7 : -0.3)) { // keep the wheels under the car over kerbs, wrecks and rubble, and harder than that inside a building
+      const g = (ram ? 70 : 26) * h, dmp = Math.exp(-h * (ram ? 6 : 3.2)), y = lw(this.u); let rx = wx - this.u[0] * y, ry = wy - this.u[1] * y, rz = wz - this.u[2] * y; wx = this.u[0] * y + rx * dmp - this.u[2] * g; wy = this.u[1] * y + ry * dmp; wz = this.u[2] * y + rz * dmp + this.u[0] * g; ch = true;
     }
-    if (this.air > 0.45) {
+    if (this.air > 0.45 && !ram) {
       const pitch = (inp.throttle || 0) - (inp.brake || 0), roll = inp.hand ? inp.steer || 0 : 0, yaw = inp.hand ? 0 : inp.steer || 0;
       kick(this.l, pitch * 4.2 * h); kick(this.u, -yaw * 3.6 * h); kick(this.f, roll * 6 * h);
       const lim = Math.exp(-h * 1.5); wx *= lim; wy *= lim; wz *= lim;
@@ -131,19 +135,22 @@ export class Car {
         let vn = vx * k.nx + vy * k.ny + vz * k.nz; const c = o.chunk >= 0 ? s.city.chunks[o.chunk] : null;
         if (c && c.k === K.SLAB && k.ny > 0.7) { if (vn < 7) continue; } else if (Math.abs(k.ny) < 0.75) vn = Math.max(vn, Math.hypot(vx, vz) * 0.6); // glancing hits still tear
         if (vn < 0.6) continue;
-        const T = c ? s.tough[o.chunk] : o.tough, E = 0.5 * MASS * vn * vn * (this.boosting ? 1.6 : 1.15); if (E < T) continue;
+        const T = c ? s.tough[o.chunk] : o.tough, E = 0.5 * MASS * vn * vn * (this.boosting ? 2.5 : 1.6) * this.H.ram * (s.powers.jug > 0 ? 7 : 1); if (E < T) continue;
         const b = { c: o.chunk, E, T, vn, px: k.x, py: k.y, pz: k.z, nx: k.nx, ny: k.ny, nz: k.nz, vx, vy, vz, by: r };
-        if (c) { s.smash(o.chunk, b, Math.min(E - T, 7e5) * 0.36, 1.35 + Math.min(1.1, vn * 0.03)); } else s.freeProp(o, b);
-        loss += T * 0.3; if (T > 900) this.hit(o, vn * (T > 9000 ? 1 : 0.45), k.x, k.y, k.z, k.nx, k.ny, k.nz);
+        if (c) { s.smash(o.chunk, b, Math.min(E - T, 9e5) * (s.powers.jug > 0 ? 0.12 : 0.36), 1.5 + Math.min(1.3, vn * 0.035)); } else {
+          s.freeProp(o, b); const sp = Math.hypot(r.vx, r.vz); // at speed a tree or a post is flicked up over the bonnet instead of jamming under the car
+          if (sp > 9 && !o.dead && !o.car) { const w = Math.min(1, sp / 30); s.v1.Set(r.vx * 1.18, 2.5 + 5.5 * w, r.vz * 1.18); o.body.SetLinearVelocity(s.v1); s.v1.Set(-r.vz / sp * 5 * w, 0, r.vx / sp * 5 * w); o.body.SetAngularVelocity(s.v1); }
+        }
+        loss += T * (s.powers.jug > 0 ? 0.02 : this.boosting ? 0.14 : 0.2); if (c && c.k !== K.GLASS && c.k !== K.FURN) { this.rams = (this.rams || 0) + 1; this.punch = 0.9; } if (T > 900) this.hit(o, vn * (T > 9000 ? 1 : 0.45), k.x, k.y, k.z, k.nx, k.ny, k.nz);
       }
     }
-    if (loss > 0) { const e = 0.5 * MASS * this.speed * this.speed, f = Math.sqrt(Math.max(0.68, 1 - loss / Math.max(e, 1))); s.v1.Set(r.vx * f, r.vy, r.vz * f); this.body.SetLinearVelocity(s.v1); r.vx *= f; r.vz *= f; }
+    if (loss > 0) { const e = 0.5 * MASS * this.speed * this.speed, f = Math.sqrt(Math.max(0.8, 1 - loss / Math.max(e, 1))); s.v1.Set(r.vx * f, r.vy, r.vz * f); this.body.SetLinearVelocity(s.v1); r.vx *= f; r.vz *= f; }
   }
   hit(o, vn, x, y, z, nx, ny, nz) {
     if (this.dents > 7) return; const m = o.st || o.kind === 2 ? 1 : Math.min(1, Math.sqrt((o.mass || 500) / 900)); const mag = vn * m; if (mag < 2.4) return;
     this.dents++; const L = this.toLocal(x, y, z), n = [-(nx * this.l[0] + ny * this.l[1] + nz * this.l[2]), -(nx * this.u[0] + ny * this.u[1] + nz * this.u[2]), -(nx * this.f[0] + ny * this.f[1] + nz * this.f[2])];
     this.sim.emit({ t: 'dent', x, y, z, l: L, n, m: mag, hard: o.st || o.kind === 0 ? 1 : 0 });
-    const D = this.zone, dmg = mag * 0.011;
+    const D = this.zone, dmg = this.sim.powers.jug > 0 ? 0 : mag * 0.011;
     if (L[2] > 1.1) D.hood -= dmg; else if (Math.abs(L[0]) > 0.6 && Math.abs(L[2]) < 1) D[L[0] > 0 ? 'doorL' : 'doorR'] -= dmg * 1.3;
   }
   detach(i, name, c, h, kick) {
@@ -162,7 +169,8 @@ export class Car {
     const flipped = this.u[1] < 0.25 && this.speed < 2.5; this.stuck = flipped ? this.stuck + dt : 0; if (this.stuck > 1.6) { this.right(); this.stuck = 0; }
     if (inp.reset && !this.wasReset) this.respawn(false); this.wasReset = !!inp.reset;
     // air time bookkeeping
-    if (this.air > this.airMax) this.airMax = this.air; if (this.grounded >= 2 && this.airMax > 0) { if (this.airMax > 0.75) { const v = Math.round(this.airMax * 10) / 10; s.emit({ t: 'air', v }); s.addScore(Math.round(v * 4000)); } this.airMax = 0; }
+    if (this.air > this.airMax) this.airMax = this.air; if (this.grounded >= 2 && this.airMax > 0) { if (this.airMax > 0.75 && this.fly > 7) { const v = Math.round(this.airMax * 10) / 10; const pay = Math.round(v * 8000 + this.fly * 400); s.emit({ t: 'air', v, d: this.fly, pay }); s.addScore(pay); } this.airMax = this.fly = 0; } else if (!this.grounded && this.off) this.fly = Math.max(this.fly || 0, Math.hypot(this.p[0] - this.off[0], this.p[2] - this.off[1]));
+    if (this.rams > 0) { if (this.speed > 14 && s.tick - (this.ramAt || 0) > 50) { this.ramAt = s.tick; s.emit({ t: 'ram', x: this.p[0], y: this.p[1] + 0.7, z: this.p[2], v: this.speed, n: this.rams }); } this.rams = 0; }
     // --- state for the renderer ---
     const S = this.state, J = this.J; S.set(this.p, 0); S.set(this.q, 3); S[7] = this.vf; S[8] = this.vl; S[9] = this.speed; S[10] = this.ctl.GetEngine().GetCurrentRPM(); S[11] = this.ctl.GetTransmission().GetCurrentGear(); S[12] = this.nitro; S[13] = this.boosting ? 1 : 0; S[14] = this.air; S[15] = this.steer;
     for (let i = 0; i < 4; i++) {

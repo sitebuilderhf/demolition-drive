@@ -142,7 +142,7 @@ class Builder {
       if (H.sill) det(at('below', (H.u0 + H.u1) / 2, H.v0) || top, H.u0 - 0.1, H.v0 - 0.1, H.u1 + 0.1, H.v0, outer - 0.16, outer + 0.09, H.sill.m, H.sill.c);
       if (H.head) det(top, H.u0 - 0.12, H.v1, H.u1 + 0.12, H.v1 + 0.24, outer - 0.02, outer + 0.05, H.head.m, H.head.c);
       if (H.ac && r.chance(H.ac)) { const u = (H.u0 + H.u1) / 2; det(at('below', u, H.v0) || top, u - 0.33, H.v0 + 0.02, u + 0.33, H.v0 + 0.44, outer - 0.1, outer + 0.38, M.METAL, [0.75, 0.74, 0.7]); }
-      if (H.awning) { const cc = H.awning; for (let i = 0; i < 4; i++) det(top, H.u0 - 0.1, H.v1 + 0.28 - i * 0.12, H.u1 + 0.1, H.v1 + 0.42 - i * 0.12, outer, outer + 0.32 + i * 0.28, M.FLAT, cc); }
+      if (H.awning) { const cc = H.awning; det(top, H.u0 - 0.1, H.v1 + 0.19, H.u1 + 0.1, H.v1 + 0.21, outer, outer + 1.16, M.FLAT, cc); if (top) top.det[top.det.length - 1].sw = -0.36; det(top, H.u0 - 0.1, H.v1 - 0.21, H.u1 + 0.1, H.v1 - 0.01, outer + 1.145, outer + 1.16, M.FLAT, cc); for (const u of [H.u0 - 0.1, H.u1 + 0.075]) det(top, u, H.v1 - 0.035, u + 0.025, H.v1 - 0.01, outer, outer + 1.15, M.FLAT, [0.12, 0.12, 0.13]); }
       if (H.blind && r.chance(H.blind)) { const d = r.range(0.25, 0.8) * (H.v1 - H.v0); det(top, H.u0 + fw, H.v1 - d, H.u1 - fw, H.v1 - fw, wi - 0.12, wi - 0.1, M.FLAT, r.pick([[0.62, 0.58, 0.5], [0.72, 0.7, 0.66], [0.35, 0.33, 0.3], [0.5, 0.42, 0.34]])); }
       if (!H.open) {
         // panes: large openings get several so they shatter one by one
@@ -201,7 +201,7 @@ class Builder {
   }
   finish(info) {
     const c = this.cfg;
-    this.city.buildings.push({ id: this.id, name: c.name, style: c.style, first: this.first, count: this.city.chunks.length - this.first, floors: c.floors, y: this.y, ts: this.ts, x: c.x, z: c.z, W: this.W, D: this.D, H: this.y[c.floors], supports: this.supports, sf: c.sf || 1.45, value: info.value });
+    this.city.buildings.push({ id: this.id, name: c.name, style: c.style, first: this.first, count: this.city.chunks.length - this.first, floors: c.floors, y: this.y, ts: this.ts, x: c.x, z: c.z, W: this.W, D: this.D, H: this.y[c.floors], supports: this.supports, sf: c.sf || 1.45, value: info.value, nx: c.nx, nz: c.nz, bx: c.bx, bz: c.bz, wall: c.wall, tint: c.tint, front: c.front });
   }
 }
 
@@ -355,6 +355,7 @@ export function generateCity(seed = 11) {
   );
   for (const r of city.ramps.filter((q) => q.kind === 'kick')) city.ramps.push({ ...r, x: r.x - Math.sin(r.dir) * 2 * r.len, z: r.z - Math.cos(r.dir) * 2 * r.len, dir: r.dir + Math.PI }); // street ramps work from both sides
   placeProps(city, mulberry(seed + 5), X, inner);
+  placeTraffic(city, mulberry(seed + 23), X);
   return city;
 }
 
@@ -414,4 +415,21 @@ function placeProps(city, r, X, inner) {
   const K2 = city.parks[0];
   for (let i = 0; i < 26; i++) { const x = K2.x + r.range(-23, 23), z = K2.z + r.range(-23, 23); if (free(x, z, 2.5) && P.every((q) => q.type !== 'tree' || Math.hypot(q.x - x, q.z - z) > 4.2)) add('tree', x, z, r.range(0, 6.28)); }
   for (let i = 0; i < 4; i++) add('bench', K2.x - 16 + i * 10, K2.z + (i % 2 ? 9 : -9), i % 2 ? Math.PI : 0);
+}
+
+/** Cars that drive: each circles one block, keeping right. A loop is only used when nothing is parked or built across it. */
+export const LOOP = { half: MAP.pitch / 2 - 3.55, corner: 6 };
+/** Point and heading at distance s along the rounded square round a block centre (x, z), driven with the block on the right. */
+export function loopAt(x, z, s) {
+  const H = LOOP.half, c = LOOP.corner, a = 2 * (H - c), b = Math.PI / 2 * c, side = a + b, L = side * 4; s = ((s % L) + L) % L; const k = Math.floor(s / side), u = s - k * side;
+  let px, pz, yaw; if (u < a) { px = -(H - c) + u; pz = -H; yaw = Math.PI / 2; } else { const t = (u - a) / c; px = H - c + Math.sin(t) * c; pz = -H + c - Math.cos(t) * c; yaw = Math.PI / 2 - t; }
+  for (let i = 0; i < k; i++) [px, pz] = [-pz, px]; yaw -= k * Math.PI / 2; return [x + px, z + pz, yaw, L];
+}
+function placeTraffic(city, r, X) {
+  const L = loopAt(0, 0, 0)[3], P = city.props, solid = P.filter((p) => !['lamp', 'signal'].includes(p.type));
+  const near = (x, z) => solid.some((p) => { const h = PROPS[p.type].h, c = Math.cos(p.yaw), s = Math.sin(p.yaw), dx = x - p.x, dz = z - p.z; return Math.abs(dx * c - dz * s) < h[0] + 1.25 && Math.abs(dx * s + dz * c) < h[2] + 1.25; })
+    || city.ramps.some((q) => { const dx = -Math.sin(q.dir), dz = -Math.cos(q.dir), a = (x - q.x) * dx + (z - q.z) * dz, b = Math.abs((x - q.x) * dz - (z - q.z) * dx); return a > -5 && a < q.len + 5 && b < q.w / 2 + 1.4; });
+  const loops = []; for (let i = 0; i < MAP.n; i++) for (let j = 0; j < MAP.n; j++) { let ok = true; for (let s = 0; ok && s < L; s += 1) { const [x, z] = loopAt(X(i), X(j), s); if (near(x, z)) ok = false; } if (ok) loops.push([X(i), X(j)]); }
+  city.loops = loops; const types = ['sedan', 'sedan', 'suv', 'sedan', 'van'];
+  loops.forEach(([x, z]) => { for (let k = 0, n = loops.length > 6 ? 2 : 3; k < n; k++) { const s = L * (k + r.range(0.1, 0.6)) / n, type = r.pick(types), [px, pz, yaw] = loopAt(x, z, s); P.push({ type, x: px, y: PROPS[type].h[1], z: pz, yaw, seed: r.int(0, 1e6), drive: { x, z, s, v: r.range(8.5, 12.5) } }); } });
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mulberry } from '../shared/util.js';
+import { Blast } from './blast.js';
 import { AIR, NOISE, shared, SUN } from './engine.js';
 const r = mulberry(9), R = (a, b) => a + (b - a) * r();
 const TINT = [[0.42, 0.2, 0.15], [0.4, 0.3, 0.24], [0.6, 0.53, 0.42], [0.6, 0.59, 0.56], [0.5, 0.49, 0.47], [0.48, 0.45, 0.41], [0.72, 0.7, 0.66], [0.42, 0.27, 0.15], [0.25, 0.26, 0.28], [0.5, 0.48, 0.45], [0.7, 0.69, 0.66], [0.25, 0.24, 0.23], [0.42, 0.42, 0.43], [0.45, 0.46, 0.47], [0.7, 0.66, 0.58], [0.6, 0.6, 0.6]];
@@ -24,7 +25,7 @@ class Puffs {
     this.mat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
       uniforms: { ...shared, tDepth: { value: null }, tNoise: { value: noiseTex() }, uRes: { value: new THREE.Vector2() }, uInvP: { value: new THREE.Matrix4() }, uCarP: shared.uCar },
       vertexShader: `attribute vec4 aA, aB, aC; varying vec2 vU; varying vec4 vC; varying vec4 vB; varying vec3 vW; varying float vZ, vS; void main() { vU = position.xy; vC = aC; vB = aB; float s = sin( aB.x ), c = cos( aB.x ); vec2 q = vec2( c * position.x - s * position.y, s * position.x + c * position.y ) * aA.w; vec4 mv = viewMatrix * vec4( aA.xyz, 1.0 ); mv.xy += q; vZ = -mv.z; vS = aA.w; vW = aA.xyz + ( transpose( mat3( viewMatrix ) ) * vec3( q, 0.0 ) ); gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `${AIR} uniform sampler2D tDepth, tNoise; uniform vec2 uRes; uniform mat4 uInvP; varying vec2 vU; varying vec4 vC, vB; varying vec3 vW; varying float vZ, vS;
+      fragmentShader: `${AIR} uniform sampler2D tDepth, tNoise; uniform vec2 uRes; uniform mat4 uInvP; uniform vec4 uFire; uniform sampler2D tLamp; uniform float uNight; varying vec2 vU; varying vec4 vC, vB; varying vec3 vW; varying float vZ, vS;
         void main() { float d = texture2D( tDepth, gl_FragCoord.xy / uRes ).r; vec4 v = uInvP * vec4( 0.0, 0.0, d * 2.0 - 1.0, 1.0 ); float sz = -v.z / v.w; float soft = clamp( ( sz - vZ + vS * 0.25 ) / ( vS * 0.8 + 0.05 ), 0.0, 1.0 ) * clamp( ( vZ - 1.6 ) / ( 2.2 + vS * 1.2 ), 0.0, 1.0 );
           float r = length( vU ); if ( r > 1.0 || soft <= 0.0 ) discard; vec2 nu = vU * 0.36 + 0.5 + vB.y; vec3 n = texture2D( tNoise, nu * 0.5 + vB.z * 0.06 ).rgb; float n2 = texture2D( tNoise, nu * 1.3 - vB.z * 0.1 ).g; float dens = smoothstep( 1.0, 0.1, r + ( n.r - 0.5 ) * 1.05 + ( n2 - 0.5 ) * 0.5 ); float a = dens * soft * vC.a; if ( a < 0.003 ) discard;
           if ( vB.w > 0.5 ) { // fire: hot core cooling to soot
@@ -32,8 +33,8 @@ class Puffs {
             float fold = texture2D( tNoise, nu * 1.9 + vec2( vB.y * 3.0, -t * 0.35 ) ).b, heat = clamp( dens * 1.25 - t * 1.35 + ( n.r - 0.5 ) * 1.1 + ( fold - 0.5 ) * 0.9, 0.0, 1.0 );
             vec3 f = vec3( 1.0, 0.16, 0.018 ) * smoothstep( 0.02, 0.45, heat ) * 2.3 + vec3( 1.0, 0.42, 0.08 ) * smoothstep( 0.35, 0.8, heat ) * 5.2 + vec3( 1.0, 0.78, 0.42 ) * pow( smoothstep( 0.62, 1.0, heat ), 2.0 ) * 15.0;
             float body = a * mix( 0.6, 1.0, smoothstep( 0.0, 0.5, t ) ); gl_FragColor = vec4( f * a + vec3( 0.022, 0.018, 0.016 ) * body, body ); return; }
-          vec3 nn = normalize( vec3( vU, sqrt( max( 0.0, 1.0 - r * r ) ) ) + ( n - 0.5 ) * 1.4 ); vec3 ls = normalize( ( viewMatrix * vec4( uSun, 0.0 ) ).xyz ); float w = clamp( dot( nn, ls ) * 0.5 + 0.55, 0.0, 1.0 ); vec3 rd = normalize( vW - cameraPosition ); float fw = pow( max( dot( rd, uSun ), 0.0 ), 5.0 );
-          vec3 L = uSunCol * ( 2.1 * w * w + 2.4 * fw * ( 1.0 - dens * 0.55 ) ) * vB.w * 2.0 + vec3( 0.42, 0.5, 0.62 ) * ( 0.62 + 0.38 * nn.y ); vec3 c = vC.rgb * L * ( 0.72 + 0.5 * n.g ); c = mix( c, airlight( rd ), haze( cameraPosition, vW ) ); gl_FragColor = vec4( c * a, a ); }` });
+          vec3 nn = normalize( vec3( vU, sqrt( max( 0.0, 1.0 - r * r ) ) ) + ( n - 0.5 ) * 1.4 ); vec3 ls = normalize( ( viewMatrix * vec4( uSun, 0.0 ) ).xyz ); float w = clamp( dot( nn, ls ) * 0.5 + 0.55, 0.0, 1.0 ); float ld = smoothstep( 1.05, 0.1, length( vU + ls.xy * 0.42 ) + ( texture2D( tNoise, ( nu + ls.xy * 0.13 ) * 0.5 + vB.z * 0.06 ).r - 0.5 ) * 1.05 ); w *= mix( 1.12, 0.5, ld * dens ); vec3 fd = vW - uFire.xyz; vec3 rd = normalize( vW - cameraPosition ); float fw = pow( max( dot( rd, uSun ), 0.0 ), 5.0 );
+          vec3 L = uSunCol * ( 1.75 * w * w + 2.4 * fw * ( 1.0 - dens * 0.55 ) ) * vB.w * 2.0 + uAmb * ( 0.62 + 0.38 * nn.y ) + vec3( 1.0, 0.42, 0.12 ) * uFire.w / ( 3.0 + dot( fd, fd ) ) * ( 0.6 + 0.4 * dens ); if ( uNight > 0.0 ) L += texture2D( tLamp, vW.xz / 340.0 + 0.5 ).rgb * uNight * 0.55 * smoothstep( 11.0, 5.0, vW.y ); vec3 c = vC.rgb * L * vec3( 0.9, 0.86, 0.8 ) * ( 0.62 + 0.6 * n.g ); c = mix( c, airlight( rd ), haze( cameraPosition, vW ) ); gl_FragColor = vec4( c * a, a ); }` });
     this.mesh = new THREE.Mesh(g, this.mat); this.mesh.frustumCulled = false; this.scene = new THREE.Scene(); this.scene.add(this.mesh);
   }
   add(p) { if (this.list.length >= this.max) this.list.shift(); p.t = 0; p.r = r() * 6.28; p.s = r(); p.w = R(-0.35, 0.35); this.list.push(p); }
@@ -60,13 +61,13 @@ export class FX {
     this.shards = new Bits(e, 4200, sh, S(new THREE.MeshStandardMaterial({ color: 0x9fb6ba, roughness: 0.05, metalness: 0.75, side: THREE.DoubleSide, envMapIntensity: 1.6 }), 'shard'), { g: 9.8, drag: 0.12, bounce: 0.25, lay: 1 });
     this.paper = new Bits(e, 700, new THREE.PlaneGeometry(1, 1.41), S(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide }), 'paper'), { g: 2.2, drag: 1.5, flat: 1 });
     this.puffs = new Puffs(1500); this.sparks = new Sparks(900); e.scene.add(this.sparks.mesh);
-    this.flash = [0, 1, 2].map(() => { const l = new THREE.PointLight(0xff8a3c, 0, 70, 1.6); l.position.y = -100; e.scene.add(l); l.t = 9; return l; }); this.shake = 0; this.later = []; this.budget = 0;
+    this.flash = [0, 1, 2].map(() => { const l = new THREE.PointLight(0xff8a3c, 0, 70, 1.6); l.position.y = -100; e.scene.add(l); l.t = 9; return l; }); this.shake = 0; this.later = []; this.budget = 0; this.blast = new Blast(this);
   }
   dust(x, y, z, s, c, o = {}) { this.puffs.add({ x, y, z, vx: 0, vy: 0, vz: 0, drag: 1.6, grow: s * 0.9, size: s, life: R(2.2, 4.2), alpha: 0.5, c: c || [0.6, 0.56, 0.5], rise: 0.05, ...o }); }
   near(x, z) { const c = this.e.camera.position; return Math.hypot(x - c.x, z - c.z); }
   /** Physics events -> what you see. */
   on(ev, carV) {
-    const f = this.near(ev.x, ev.z), q = f > 140 ? 0.25 : f > 70 ? 0.5 : 1;
+    this.blast.on(ev); const f = this.near(ev.x, ev.z), q = f > 140 ? 0.25 : f > 70 ? 0.5 : 1;
     switch (ev.t) {
       case 'burst': { const m = ev.a >> 5, k = ev.a & 31, c = TINT[m] || TINT[4], v = Math.hypot(ev.b, ev.c, ev.d), n = Math.round((5 + 13 * ev.s) * q);
         for (let i = 0; i < n; i++) { const s = R(0.03, 0.12) * (r() < 0.12 ? 2 : 1), g = R(0.75, 1.15), cc = r() < 0.45 && k < 3 ? TINT[5] : c; this.chips.add(ev.x + R(-0.8, 0.8), ev.y + R(-0.8, 0.8), ev.z + R(-0.8, 0.8), ev.b * R(0.35, 1.15) + R(-3, 3), ev.c * 0.5 + R(-1, 5) + v * 0.08, ev.d * R(0.35, 1.15) + R(-3, 3), s, R(5, 11), [cc[0] * g, cc[1] * g, cc[2] * g]); }
@@ -88,12 +89,7 @@ export class FX {
     for (let i = 0; i < 12; i++) { const s = R(8, 26); this.sparks.add(m.x, m.y, m.z, d.x * s + R(-2.5, 2.5), d.y * s + R(-2, 2.5), d.z * s + R(-2.5, 2.5), R(0.08, 0.24)); }
   }
   /** Smoke strung out behind each grenade in flight. */
-  trails(live, dt) {
-    const was = (this.trail ||= new Map()), now = new Map(); if (live) for (const [id, x, y, z, , , , w] of live) { if (w >= 10) continue; const fat = w === 5 ? 3.5 : w === 1 ? 1.7 : 1;
-      const p = was.get(id) || [x, y, z], dx = x - p[0], dy = y - p[1], dz = z - p[2], l = Math.hypot(dx, dy, dz), n = Math.min(14, Math.ceil(l / 0.6)); if (l < 30) for (let i = 0; i < n; i++) { const u = (i + r()) / n; this.dust(p[0] + dx * u, p[1] + dy * u, p[2] + dz * u, R(0.05, 0.09) * fat, [0.74, 0.74, 0.76], { vx: R(-0.25, 0.25), vy: R(-0.1, 0.35), vz: R(-0.25, 0.25), drag: 1, grow: R(0.16, 0.3), life: R(0.9, 1.7), alpha: 0.36, rise: 0.08 }); }
-      if (l > 0.01) this.sparks.add(x, y, z, dx * 14 + R(-1, 1), dy * 14 + R(-1, 1), dz * 14 + R(-1, 1), 0.06); now.set(id, [x, y, z]); }
-    this.trail = now;
-  }
+  trails(live, dt, man) { this.blast.step(live, dt, man); }
   /** Red smoke where the bombs will land. */
   mark(e) { this.marks = [{ x: e.x, y: e.y, z: e.z, t: 3.6 }]; }
   /** A vehicle on fire; at() gives its current place. */
@@ -123,6 +119,9 @@ export class FX {
     if (this.fires) { for (const j of this.fires) { j.t -= dt; const [x, y, z] = j.at(), k = Math.min(1, j.t / 6); if (r() < dt * 46) this.puffs.add({ x: x + R(-0.8, 0.8), y: y + R(0, 0.5), z: z + R(-0.8, 0.8), vx: 0, vy: R(1.2, 3), vz: 0, drag: 0.7, rise: 3, grow: -0.2, size: R(0.35, 0.75) * k, life: R(0.4, 0.85), alpha: 1, c: [1, 1, 1], fire: 1, fade: 0.7 }); if (r() < dt * 14) { const g = R(0.03, 0.07); this.puffs.add({ x: x + R(-0.5, 0.5), y: y + 1.4, z: z + R(-0.5, 0.5), vx: 0, vy: R(2.5, 4.5), vz: 0, drag: 0.4, rise: 1, grow: 1.7, size: R(0.6, 1.1), life: R(4, 7.5), alpha: 0.62 * k, c: [g, g, g] }); } } this.fires = this.fires.filter((j) => j.t > 0); }
     this.chips.step(dt); this.shards.step(dt); this.paper.step(dt); this.puffs.step(dt, cam); this.sparks.step(dt); this.shake *= Math.exp(-dt * 3.2);
     for (const l of this.flash) { l.t += dt; l.intensity = l.t < 1.2 ? l.k * Math.exp(-l.t * (l.f || 5.5)) : 0; }
+    { // things that go on burning throw a flickering light around them, and fire lights the smoke above it
+      this.tt = (this.tt || 0) + dt; const F = [...(this.burn || []).map((j) => [j.x, j.y + 1.2, j.z, Math.min(1, j.t / 4) * j.k]), ...(this.fires || []).map((j) => { const p = j.at(); return [p[0], p[1] + 1.2, p[2], Math.min(1, j.t / 5)]; })].map((q) => [...q, Math.hypot(q[0] - cam.x, q[2] - cam.z)]).sort((a, b) => a[4] - b[4]); let i = 0; for (const l of this.flash) if (l.t >= 1.2 && F[i] && i < 2) { const q = F[i++]; l.position.set(q[0] + Math.sin(this.tt * 11 + i) * 0.15, q[1], q[2] + Math.cos(this.tt * 13 + i) * 0.15); l.intensity = 34 * q[3] * (0.75 + 0.16 * Math.sin(this.tt * 17 + i * 2) + 0.12 * Math.sin(this.tt * 41 + i)); }
+      const b = this.flash.reduce((a, c) => (a.intensity > c.intensity ? a : c)); shared.uFire.value.set(b.position.x, b.position.y, b.position.z, b.intensity * 0.35); }
   }
-  reset() { this.puffs.list.length = 0; this.sparks.L.length = 0; this.later = []; this.jets = this.burn = this.fires = this.marks = null; this.trail = null; for (const b of [this.chips, this.shards, this.paper]) b.L.fill(0); this.shake = 0; }
+  reset() { this.puffs.list.length = 0; this.sparks.L.length = 0; this.later = []; this.jets = this.burn = this.fires = this.marks = null; this.blast.reset(); for (const b of [this.chips, this.shards, this.paper]) b.L.fill(0); this.shake = 0; }
 }

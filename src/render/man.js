@@ -9,7 +9,7 @@ const LEGS = new Set(['Hips', 'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase',
 // grips in launcher space (x left, y up, z forward, origin by the trigger)
 const GRIP = new V3(0.0175, -0.0285, 0.001), FORE = new V3(0.0175, -0.036, 0.262), RG = new V3(...MV.rifleGrip), HR = { p: new V3(...MV.handR.p).sub(RG).add(GRIP), q: new Q(...MV.handR.q) }, mir = (q) => new Q(q.x, -q.y, -q.z, q.w);
 const HL = (() => { const o = new V3(...MV.handR.p).sub(RG); o.x *= -1; const tw = new Q().setFromAxisAngle(Y, -0.35); return { p: o.applyQuaternion(tw).add(FORE), q: tw.clone().multiply(mir(new Q(...MV.handR.q))) }; })();
-const SIZE = [1.3, 2.3, 1.9, 1.6, 1.2, 18];
+const SIZE = { 0: 1.3, 1: 2.3, 2: 1.9, 3: 1.6, 4: 2.3, 5: 2.6, 6: 2.4, 7: 5, 20: 1.2, 21: 18, 22: 26 }; // by round, see shared/arms.js
 export const MUZZLE = new V3(0.0175, 0.08, 0.35), RELOAD = 0.62;
 
 export class Operator {

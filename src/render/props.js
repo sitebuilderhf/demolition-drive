@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PROPS, PROP_NAMES } from '../shared/defs.js';
 import { mulberry } from '../shared/util.js';
 import { THINGS } from './shapes.js';
-import { Grove } from './trees.js'; import { Fleet } from './fleet.js';
+import { Grove } from './trees.js'; import { QUAY_TREES } from './shore.js'; import { Fleet } from './fleet.js';
 import { shared, NOISE } from './engine.js';
 import { CUT } from './buildings.js';
 const GLB = import.meta.glob('../assets/props/*.glb', { eager: true, query: '?url', import: 'default' });
@@ -21,7 +21,7 @@ export class Props {
         .replace('#include <color_fragment>', `${k === 'carp' ? '' : 'if ( cutaway( vFogW ) ) discard;'} float kd = floor( vM.z + 0.5 ); diffuseColor.rgb = kd == 1.0 ? vI.rgb * vColor.rgb : vColor.rgb; if ( kd == 2.0 ) diffuseColor.rgb = vec3( 0.012, 0.016, 0.018 ); float dst = smoothstep( 0.35, 0.8, fbm( vL.xz * 2.0 + vL.yy ) ) * 0.25 * smoothstep( 0.4, -0.7, vL.y ) + 0.3 * vI.w; if ( kd != 3.0 ) diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.26, 0.24, 0.21 ), dst );`)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix( vM.x, 0.9, dst );').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vM.y * ( 1.0 - dst );')
         .replace('#include <normal_fragment_maps>', `if ( vI.w > 0.02 ) normal = normalize( mix( normal, normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) ), min( 0.75, vI.w * 1.6 ) ) );`)
-        .replace('#include <emissivemap_fragment>', 'if ( kd == 3.0 ) totalEmissiveRadiance += vColor.rgb * 1.6 * ( 1.0 - step( 0.35, vI.w ) );')
+        .replace('#include <emissivemap_fragment>', 'if ( kd == 3.0 ) totalEmissiveRadiance += vColor.rgb * ( 0.9 + 9.0 * uNight ) * ( 1.0 - step( 0.35, vI.w ) );')
         .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>\n${k === 'carp' ? 'material.clearcoat *= kd == 1.0 ? 1.0 - dst : 0.0;' : ''}`);
     });
     return m;
@@ -34,7 +34,7 @@ export class Props {
     const plain = this.shapeMat('plain'), tint = (geo, list, fn) => { const a = new Float32Array(list.length * 4); list.forEach((i, k) => a.set([...fn(i, k), 0], k * 4)); geo.setAttribute('aI', new THREE.InstancedBufferAttribute(a, 4)); };
     { const list = []; this.city.props.forEach((p, i) => { if (PROPS[p.type].car) list.push({ type: p.type, index: i }); }); const F = (this.fleet = await new Fleet(this.e).load()).build(list, mulberry(77)); this.fslot = new Int32Array(this.n).fill(-1); const set = { m: { setMatrixAt: (j, M) => F.setMatrixAt(j, M), instanceMatrix: {}, geometry: { attributes: {} } }, list: list.map((l) => l.index) }; this.sets.push(set); set.list.forEach((i, j) => { this.slot[i] = [[set, j]]; this.fslot[i] = j; }); }
     for (const t of Object.keys(THINGS)) if (by[t]) { const g = THINGS[t]().geometry(); tint(g, by[t], () => (t === 'container' ? r.pick(BOX) : [1, 1, 1])); this.reg(t, this.add(t, g, plain, by[t]), by[t]); }
-    if (by.tree) { const L = by.tree, G = (this.grove = await new Grove(this.e).load()).build(L.map((i) => this.city.props[i].seed)), set = { m: { setMatrixAt: (j, M) => G.setMatrixAt(j, M), instanceMatrix: {}, geometry: { attributes: {} } }, list: L }; this.sets.push(set); L.forEach((i, j) => { this.slot[i] = [[set, j]]; }); }
+    if (by.tree) { const L = by.tree, G = (this.grove = await new Grove(this.e).load()).build([...L.map((i) => this.city.props[i].seed), ...QUAY_TREES.map((q) => q[3])]), set = { m: { setMatrixAt: (j, M) => G.setMatrixAt(j, M), instanceMatrix: {}, geometry: { attributes: {} } }, list: L }; this.sets.push(set); L.forEach((i, j) => { this.slot[i] = [[set, j]]; }); QUAY_TREES.forEach(([x, y, z, s], k) => G.setMatrixAt(L.length + k, this.M.makeRotationY(s % 63 / 10).setPosition(x, y + PROPS.tree.h[1], z))); }
     const gl = new GLTFLoader(); await Promise.all(Object.entries(SCAN).map(async ([t, [file, prim]]) => {
       if (!by[t]) return; const g = await gl.loadAsync(GLB[`../assets/props/${file}.glb`]), ms = []; g.scene.updateMatrixWorld(true); g.scene.traverse((o) => { if (o.isMesh) ms.push(o); }); const src = ms[prim], geo = src.geometry.clone();
       const f = new THREE.BufferGeometry(); f.setIndex(geo.index); for (const [n, k] of [['position', 3], ['normal', 3], ['uv', 2]]) { const a = geo.attributes[n]; if (!a) continue; const o = new Float32Array(a.count * k); for (let i = 0; i < a.count; i++) { o[i * k] = a.getX(i); o[i * k + 1] = a.getY(i); if (k > 2) o[i * k + 2] = a.getZ(i); } f.setAttribute(n, new THREE.BufferAttribute(o, k)); } f.applyMatrix4(src.matrixWorld);
